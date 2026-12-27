@@ -8,6 +8,35 @@
 
 ---
 
+## [1.0.6] - 2026-12-28
+
+### 新增
+
+- **短域名双入口与 Cloudflare Workers + D1 零成本中文引导站（`web/`）**（详见 [web/DEPLOY.md](web/DEPLOY.md)）
+  - 新增独立子目录 `web/`（`wrangler.toml`、`migrations/0001_init.sql`、`src/bootstrap.js`、`src/worker.js`、`test/worker.test.mjs`、`public/` 及 `DEPLOY.md`），基于 Cloudflare Workers（Static Assets）+ D1 免费版在 `si.j8.pics` 实现同域分流：浏览器返回精简中文引导页，终端 CLI 客户端（`curl`/`wget`/`httpie`/`aria2`/`powershell`/`busybox` 等）或 `?sh=1`/`?raw=1`、`/sh` 返回可执行 Bash 3.2+ 引导脚本并通过 `ctx.waitUntil` 异步原子自增 D1 计数。
+  - 新增 `/seeder_improved.sh` 边缘缓存代理（TTL 300s，`X-Seeder-Upstream: github`，不计入启动数）与 `/api/stats` 统计接口（30s 缓存，返回 `{"launches": <number|null>}`），浏览器访问、`HEAD` 探测、`/api/stats` 与 `/seeder_improved.sh` 均不虚增启动计数。
+  - 新增精简单页中文引导页（`web/public/`）：沿用 `#0F736B` 品牌青绿与浅/深色主题切换（含首屏防闪烁与深色模式 Logo 高对比背板）、一键复制 `bash <(curl -sL si.j8.pics)`、实时启动计数优雅降级，以及基于真实 `v1.0.6` 主菜单渲染的高清深色终端截图 `public/assets/preview.png`（零第三方追踪器与外部 CDN）。
+  - 新增零依赖 Node `node:test` Worker 单元测试套件（`web/test/worker.test.mjs`）。
+- **方案 A 轻量引导启动器与在线临时启动模式（`SEEDER_LAUNCH_MODE="ephemeral"`）**
+  - 短域名引导脚本严格兼容 Bash 3.2+，采用 `{ ... }` 包裹防 `curl | bash` 半截执行，在独立 `${TMPDIR:-/tmp}/seeder_run.XXXXXX` 下载主脚本并通过 `trap` 在 `EXIT`/`HUP`/`INT`/`TERM` 自动销毁（零 `exec`、退出后 `/tmp` 与 `$HOME` 零残留）；优先拉取 `https://si.j8.pics/seeder_improved.sh` 并在 HTTP 异常或 `bash -n` 校验失败时自动回退 GitHub Raw；支持 `curl`/`wget` 双工具、含空格/空串参数完整透传，以及无头/PTY 安全的 `</dev/tty` 重绑。
+  - 主脚本新增 `SEEDER_EPHEMERAL_LAUNCH`、`SEEDER_LAUNCH_ORIGIN`、`SEEDER_SHORT_DOMAIN_URL` 环境变量与 `format_launch_mode_badge()`，在主菜单顶部状态栏、`show_version_info()`、`manage_command_install_menu()` 与 `show_help()` 中清晰展示 `[在线临时启动: si.j8.pics]`。
+- **主菜单一级提升安装/卸载与检查更新入口**
+  - 重排 `main_menu()` 一级结构：新增 `5. 安装/卸载 seeder 命令（<已安装|冲突|未安装>）`（轻量实时状态徽标）、`6. 检查更新`、`7. 显示版本信息`，同时保留 `settings_menu` 第 6 项作为向后兼容快捷入口。
+
+### 变更与改进
+
+- **在线更新源智能回退（`download_remote_script_with_fallback`）**：`check_update()` 默认优先从 `GITHUB_RAW_URL` 下载；仅当用户未显式设置 `SEEDER_GITHUB_RAW_URL` 且 `SHORT_DOMAIN_URL` 非空（默认 `https://si.j8.pics`）时，主源失败才自动回退至 `${SHORT_DOMAIN_URL%/}/seeder_improved.sh`；显式设置 `SEEDER_GITHUB_RAW_URL` 或 `SEEDER_SHORT_DOMAIN_URL=""` 严格禁用回退。
+- **临时启动模式更新协同（`resolve_installed_seeder_target` / `check_update` / `update_script`）**：临时启动下未安装真实 `seeder` 时提示按 `[5]` 安装或附加 `--install`（不覆写 `/tmp` 副本）；已安装真实 `seeder`（优先用户级，其次系统级）时自动提取其本地版本号对比远程并定向备份更新，完成后不重启至 `/tmp` 临时路径。
+- **文档全面同步**：更新 [README.md](README.md) 快速开始首推 `bash <(curl -sL si.j8.pics)` 与引导页入口，同步更新 [USAGE.md](USAGE.md) 至 `v1.0.6`（补齐短域名机制、1–7 一级主菜单、更新回退及全部 16 项环境变量），并新增 [web/DEPLOY.md](web/DEPLOY.md)。
+
+### 修复与安全防护
+
+- **临时启动防 `/tmp` 断链软链保护**：`install_command()` 与 `manage_command_install_menu()` 在 `ephemeral` 模式下严格拦截 `symlink` 软链安装（防止临时文件退出销毁后产生悬空断链），放行 `copy` 复制安装并提示退出后直接运行；无写权限时给出的手动 `sudo` 命令自动指向短域名来源而非 `/tmp` 临时路径。
+- **第三方同名程序与只读目标保护**：`resolve_installed_seeder_target()` 与 `update_script()` 严格校验 `is_seeder_script_file` 指纹，自动忽略并保护第三方同名 `foreign` 程序；定向更新只读目标或只读目录时完整保留 `NEW-005` 写权限前置校验（零 `.backup.*` 残留、零静默 `sudo`）。
+- **Worker 边缘分流与 D1 故障隔离**：非 `GET`/`HEAD` 请求统一返回 `405` + `Allow: GET, HEAD`；空 `User-Agent` 安全走静态网页、`Mozilla/` + `Accept: text/html` 守卫生效；D1 未初始化或执行抛错时绝不阻断 CLI 脚本返回，`/api/stats` 平滑降级返回 `200 {"launches": null}`。
+
+---
+
 ## [1.0.5] - 2026-12-24
 
 ### 新增
@@ -29,19 +58,26 @@
   - 任务根目录解析优先级重构为 `CLI -d / 单位置参数 [PATH]` > `--use-cached-dir`（读取 `LAST_SRC_DIR`，兼容旧配置键 `SRC_DIR`）> 当前工作目录 `$PWD`；支持 `--torrent-dir-auto` 与 `TORRENT_DIR_MODE`（默认 `follow_src` 跟随任务目录，或 `fixed` 固定输出目录）。
   - 交互主菜单新增顶部常驻上下文状态栏（显示启动模式、任务目录、种子输出策略、Tracker 与 Logo 生效状态）及一级快捷入口「切换任务目录 / 点选单个视频」。
   - 升级 `choose_dir`：TTY 下自动启用 `read -e` Tab 路径补全，新增 `.`（当前目录）、`..`（上级目录）、`h`（最近 5 条历史任务目录 `RECENT_DIR_1..5`）、`v`（当前目录视频编号点选器，超过 30 个视频支持关键字过滤与分页）、`t`（固定/自动种子输出目录）快捷操作。
-  - 持久化配置扩展至 21 项，环境变量扩展至 13 项，CLI 流水线升级为 7 步固定执行顺序（`--update` → `--generate-thumbnails` → `--generate-gif` → `--generate-gif-grid` → `--generate-torrent` → `--upload-thumbs` → `--upload-torrent`）。
+  - 持久化配置扩展至 20 项（兼容静默忽略旧配置键 `HEADER_CUSTOM_TEXT`），环境变量扩展至 13 项，CLI 流水线升级为 7 步固定执行顺序（`--update` → `--generate-thumbnails` → `--generate-gif` → `--generate-gif-grid` → `--generate-torrent` → `--upload-thumbs` → `--upload-torrent`）。
 
 - **PotPlayer 风格顶部留白 Header 与脚本内嵌 `logo.svg` 纯矢量零落盘渲染**（详见 [USAGE.md · 静态缩略图与内置 Logo](USAGE.md#静态缩略图与内置-logo)）
-  - 新增统一 `render_header_strip` + `vstack` 渲染管线，覆盖静态 4×4 详图、合并缩略图与 4×4 动图拼图；采用独立纯白 `#FFFFFF` 顶部留白元数据栏与深色实心抗锯齿字，彻底消除第 1 帧画面遮挡。
-  - 扩展 `get_video_info` 元数据输出（保留原有变量兼容），新增千分位精确字节数、约分 DAR、帧率 `fps`、音视频解码器与 `HH:MM:SS` 时长；支持 CJK 感知折行（文件名最多 2 行并以 `...` 截断）与硬裁切边界，防止超长文件名穿透右侧 Logo。
-  - 静态 4×4 详图升级避首尾采样公式 `D * i / 17`、暗色格框与白间隙，以及带半透明暗底衬的单格时间戳（`--timestamp-pos`，默认 `bottom-center`，可选 `bottom-right`/`off`）；新增 `--header-note`、`--no-header`、`--thumb-width`（`960–4096` 偶数，默认 `2048`，竖屏内置最大高度保护）。
+  - 新增统一 `render_header_strip` + `vstack` 渲染管线，覆盖静态 4×4 详图、合并缩略图与 4×4 动图拼图；采用独立纯白 `#FFFFFF` 顶部留白元数据栏与深色实心抗锯齿字，**顶栏采用紧凑半帧高（`0.50×` 单帧高，偶数对齐并带可读最小高度下限且不高于单帧）**，彻底消除第 1 帧画面遮挡。
+  - 扩展 `get_video_info` 元数据输出（保留原有变量及 `VIDEO_INFO_VCODEC`/`VIDEO_INFO_ACODEC`/`VIDEO_INFO_BYTES`/`VIDEO_INFO_BYTES_COMMA` 内部兼容），顶栏精简展示核心字段：单视频拼图展示 4 项（文件名 / 大小 / 分辨率 / 时长；ASCII 回退 `File` / `Size` / `Resolution` / `Duration`），合并缩略图展示 3 项（目录 / 视频数 / 总大小；ASCII 回退 `Directory` / `Videos` / `Total Size`），体积行仅展示人类可读单位，不渲染音视频解码器行、备注行与精确字节数括号后缀；支持 CJK 感知折行（文件名/目录名最多 2 行并以 `...` 截断）、1 行/2 行自适应字号垂直居中、临界宽度回退二分步进与硬裁切边界，防止超长文件名穿透右侧 Logo。
+  - 静态 4×4 详图升级避首尾采样公式 `D * i / 17`、暗色格框与白间隙，以及带半透明暗底衬的单格时间戳（`--timestamp-pos`，默认 `bottom-center`，可选 `bottom-right`/`off`）；新增 `--no-header` 与 `--thumb-width`（`960–4096` 偶数，默认 `2048`，竖屏内置最大高度保护；实际画布宽度按单格偶数像素向下对齐至不超过该值，如 `2048px` 在 4 列布局下产出 `2042px`）。
   - 脚本直接内嵌官方 `512×512` 纯几何 `logo.svg` 矢量源码，仅在单次运行的 `mktemp -d` 沙盒中临时渲染 32-bit RGBA 透明 PNG 并随退出销毁，**绝不向用户系统写入任何持久化 Logo 文件**；支持三层渲染策略（Tier 1 外部光栅化器优先 → Tier 2 内置纯 POSIX `awk` + FFmpeg `libass` 零额外依赖矢量直渲 → Tier 3 优雅降级为无 Logo 宽文本布局），并支持 `--logo`（含 `builtin`/`none`）、`--no-logo`、`SEEDER_LOGO_PATH`、配置键 `LOGO_PATH` 与用户自行放置 `~/.config/seeder_improved/logo.png` 的只读覆盖优先级，同时提供 `SEEDER_DISABLE_ASS` / `SEEDER_DISABLE_ASS_SVG` 调试开关。
 
 - **品牌 Logo 资产与独立文档体系**
   - 新增 `assets/` 品牌与缩略图 Logo 资产（`assets/logo.svg`、`assets/logo.png`、`assets/logo-full.svg`、`assets/logo-full.png`，提交 `d9126a7`）。
-  - 新增独立完整工程手册 [USAGE.md](USAGE.md)（全量同步 66 项 CLI 选项、21 项配置键、13 项环境变量、多场景命令示例与 FAQ，补充 Arch Linux `pacman` 安装指引）与本变更日志 [CHANGELOG.md](CHANGELOG.md)。
+  - 新增独立完整工程手册 [USAGE.md](USAGE.md)（全量同步 66 项 CLI 选项、20 项配置键、13 项环境变量、多场景命令示例与 FAQ，补充 Arch Linux `pacman` 安装指引）与本变更日志 [CHANGELOG.md](CHANGELOG.md)。
 
 ### 变更与改进
+
+- **`V105-ENH-001` & 方案 D 顶栏重构（精简字段、紧凑半帧高 `0.50×` 与 `--header-note` 向后兼容弃用）**：
+  - 精简 `render_header_strip` 输出字段，移除音视频解码器行、备注行与体积行尾部精确字节数括号后缀：单视频拼图保留 4 项（文件名 / 大小 / 分辨率 / 时长；ASCII 回退 `File` / `Size` / `Resolution` / `Duration`），合并缩略图保留 3 项（目录 / 视频数 / 总大小；ASCII 回退 `Directory` / `Videos` / `Total Size`），大小与总大小仅展示人类可读单位（如 `4.6GB`、`226.4GB`）；`get_video_info` 内保留 `VIDEO_INFO_VCODEC` / `VIDEO_INFO_ACODEC` / `VIDEO_INFO_BYTES` / `VIDEO_INFO_BYTES_COMMA` / `format_number_commas` 及 `render_header_strip` 既有 `combined` 5 参/4 参签名以保持向后兼容。
+  - 新增 `compute_compact_header_height` 并扩展 `render_header_strip` 支持固定目标高度 `target_h`，将三类拼图顶栏高度统一收紧为方案 D **紧凑半帧高（`0.50×` 单帧高，严格偶数对齐、带可读最小高度下限且绝不高于单帧）**：静态 4×4 详图下限 `84px`（如默认 `2048px` 目标宽 / 实际 `2042px` 16:9 下为 `140px`，`1280px` 为 `88px`，`960px` 触发下限 `84px`）、合并缩略图下限 `108px`（1/2/3+ 列分别为 `180` / `136` / `108px`）、动图拼图下限 `84px` 且钳位 `<= cell_h`（缓存键升级为 `"${grid_total_w}x${header_h}"` 以随体积收敛缩图轮次自动重绘顶栏）。
+  - 重构 `compute_fixed_header_typography` 紧凑垂直居中排版公式（默认 `2042×140` 精确命中 4 行 `24/29/14`、5 行 `21/25/9`）、将右侧 Logo 缩放盒升级至约顶栏高度 `84%`（上限不超过 `H - 4` 保留安全白边）、在两阶段折行 Pass 2 回退至更少行数时引入纯 Bash 整数二分步进寻找最大不折行字号以消除临界宽度字号骤降，并针对紧凑高度调优 `drawtext`（`SEEDER_DISABLE_ASS=1`）回退引擎 `line_spacing`，确保 `libass` 与 `drawtext` 双引擎像素级高度一致且零裁切。
+  - 弃用 `--header-note` 并保持向后兼容：保留参数解析与 `main()` 参数预扫描白名单，传入时校验非空且不含换行符并向 stderr 输出黄色弃用提示，不中断退出码且不再渲染；`load_config_cache` 静默忽略旧配置缓存中的 `HEADER_CUSTOM_TEXT`，`save_config_cache` 停止写出该键，并移除交互式「拼图样式与 Logo 设置」与「显示当前设置」中的旧附注项。
+- **`V105-OBS-001`（`--thumb-width` 单格偶对齐说明）**：在 `--help` 与 [USAGE.md](USAGE.md) 中补充说明静态 4×4 详图实际画布宽度会按单格偶数像素向下对齐至不超过 `--thumb-width`（例如默认 `2048px` 在 4 列布局下每格偶对齐为 `500px`，实际产出 `2042px`），保障像素级等宽与预期一致。
 
 - **3 层 `TORRENT_DIR == SRC_DIR` 防自包含竞争保护**（详见 [USAGE.md · 种子生成与防自包含](USAGE.md#种子生成与防自包含)）：当种子输出目录等于或位于源目录子树内时，自动启用第 1 层外部临时输出（源目录父目录非 `/` 且可写时优先放父目录，否则回退 `mktemp -d`）、第 2 层硬链接过滤暂存（排除 `.seeder_out.*`/`.seeder_stage.*` 与既有 `*.torrent`，严格尊重 `INCLUDE_THUMBS`，并在已暂存时避免重复向 `mktorrent` 追加排除标志）与第 3 层 `mktorrent` 退出后原子发布，彻底杜绝种子自包含竞争。
 - **XDG 持久字体缓存与二级文字渲染**：Header 文字渲染优先使用 `libass`（原生 fontconfig per-glyph 回退），回退 `drawtext` 时严格排除缺失 ASCII 字形的 `*DroidSansFallback*`；中文字体 `LXGWWenKai-Regular.ttf` 迁移至 `${XDG_CACHE_HOME:-~/.cache}/seeder_improved/fonts/` 按需单次下载并持久复用，不再在 `$THUMBS_DIR` 反复下载删除。
@@ -51,6 +87,7 @@
 
 ### 修复
 
+- **`V105-BUG-001`**：修复 `generate_single_gif` 将 `-t "$clip_dur"` 置于 `-i "$abs_video"` 之后（输出端截断）与 GIF `palettegen` 需消费输入流至 EOF 冲突、导致长影片前段单段 GIF 解码剩余全片超时的高危性能缺陷；已将 GIF 与 WebP 双分支统一调整为输入端截断（`-ss "$start_sec" -t "$clip_dur" -i "$abs_video"`），实测长片前段单段截取耗时从 `>120s` 超时降至 `< 1s`（提速 `>100×`），并完成全脚本全部 18 处 `ffmpeg` 调用审计确认无同类缺陷。
 - **`NEW-001`**：修复 `compare_semver` 在比较含前导零的纯数字预发布标识（如 `1.0.4-01` 与 `1.0.4-1`）时正反向均返回 `1`、违反反对称性的边界缺陷，改为显式区分小于、大于与相等继续比较。
 - **`NEW-002`**：在交互输入提示、`--help`、错误提示、制种阶段提示与文档中明确说明标准 `mktorrent 1.1` 实际仅支持分片指数 `15–28`（`32KiB–256MiB`），仅部分扩展分支支持 `14–30`（`16KiB–1GiB`）。
 - **`NEW-003`**：修复 CLI 显式传入 `--save-config` 时忽略 `save_config_cache` 失败返回码的问题，缓存持久化失败时明确输出错误并返回退出码 `1`。
