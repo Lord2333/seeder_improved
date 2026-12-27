@@ -1,0 +1,23 @@
+name = "seeder-improved-web"
+main = "src/worker.js"
+compatibility_date = "2025-12-01"
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+run_worker_first = ["/", "/sh", "/seeder_improved.sh", "/api/*"]
+
+[vars]
+SHORT_DOMAIN = "si.j8.pics"
+UPSTREAM_RAW_URL = "https://raw.githubusercontent.com/Lord2333/seeder_improved/main/seeder_improved.sh"
+REPO_URL = "https://github.com/Lord2333/seeder_improved"
+
+[[routes]]
+pattern = "si.j8.pics"
+custom_domain = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "seeder-improved-stats"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+migrations_dir = "migrations"
