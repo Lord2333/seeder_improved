@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SeederImproved — Linux / macOS 命令行做种、拼图与动图工具箱</title>
+  <meta name="description" content="SeederImproved v1.0.6：面向 Linux 与 macOS 的单文件命令行做种、PotPlayer 风格视频拼图与单段/4×4 动图工具箱。一行命令 bash <(curl -sL si.j8.pics) 即开即用。">
+  <meta name="theme-color" content="#0F736B">
+  <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+  <link rel="stylesheet" href="styles.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('seeder-improved-theme');
+        var theme = saved === 'dark' || saved === 'light'
+          ? saved
+          : (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+        document.documentElement.setAttribute('data-theme', theme);
+      } catch (e) {
+        document.documentElement.setAttribute('data-theme', 'light');
+      }
+    })();
+  </script>
+</head>
+<body id="top">
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="nav-brand" href="#top" aria-label="SeederImproved 首页">
+        <span class="logo-plate logo-plate--nav">
+          <img src="assets/logo-full.png" alt="SeederImproved" width="1472" height="288">
+        </span>
+      </a>
+
+      <nav class="site-nav" aria-label="主导航">
+        <a href="#features">特性</a>
+        <a href="#commands">常用命令</a>
+        <a href="https://github.com/Lord2333/seeder_improved/blob/main/USAGE.md" target="_blank" rel="noopener noreferrer">使用文档</a>
+        <a href="https://github.com/Lord2333/seeder_improved" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <button
+          id="theme-toggle"
+          class="theme-toggle"
+          type="button"
+          data-theme-toggle
+          aria-label="切换浅色或深色主题"
+          title="切换浅色/深色主题"
+        >
+          <svg class="icon-sun" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+          </svg>
+        </button>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <div class="hero-eyebrow">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span>v1.0.6 · Linux / macOS · Bash 3.2+ 单文件</span>
+          </div>
+
+          <div class="hero-logo">
+            <span class="logo-plate logo-plate--hero">
+              <img src="assets/logo-full.png" alt="SeederImproved" width="1472" height="288">
+            </span>
+          </div>
+
+          <h1 class="hero-title">命令行做种、PotPlayer 风格拼图与动图工具箱</h1>
+          <p class="hero-subtitle">
+            在任意终端一行命令拉起交互菜单，覆盖智能制种、信息栏缩略图拼图、单段与 4×4 动图制作及 MediaInfo 输出。
+          </p>
+
+          <div class="hero-cmd-box" role="region" aria-label="一键启动命令">
+            <div class="hero-cmd-text">
+              <span class="cmd-prompt" aria-hidden="true">$</span>
+              <code id="hero-command">bash &lt;(curl -sL si.j8.pics)</code>
+            </div>
+            <button
+              type="button"
+              class="copy-btn copy-btn--primary"
+              data-copy="bash <(curl -sL si.j8.pics)"
+              aria-label="复制一键启动命令"
+            >
+              <svg class="copy-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+              </svg>
+              <span class="copy-label">复制</span>
+            </button>
+          </div>
+
+          <p class="hero-note">
+            即开即用不写盘 · 主菜单内一键安装 <code>seeder</code> 命令
+          </p>
+
+          <div id="launch-stats" class="launch-stats" hidden>
+            <span class="stats-pill">
+              <span class="stats-indicator" aria-hidden="true"></span>
+              <span>累计启动</span>
+              <strong id="launch-count">0</strong>
+              <span>次</span>
+            </span>
+            <span class="stats-caption">仅统计终端短命令拉取</span>
+          </div>
+        </div>
+
+        <div class="hero-preview">
+          <figure class="preview-frame">
+            <img
+              src="assets/preview.png"
+              alt="SeederImproved v1.0.6 终端运行截图：展示顶部任务上下文状态栏与 1~7 主菜单（含一级安装与检查更新）"
+              width="1080"
+              height="700"
+              loading="eager"
+              decoding="async"
+            >
+            <figcaption class="sr-only">SeederImproved v1.0.6 终端主菜单实景预览</figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <section id="features" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2>核心特性</h2>
+          <p>精简可靠的单文件 Shell 方案，专注发种与媒体预览高频场景</p>
+        </div>
+
+        <div class="features-grid">
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+                <path d="m9 12 2 2 4-4"></path>
+              </svg>
+            </div>
+            <h3>智能制种防自包含</h3>
+            <p>支持 <code>mktorrent</code> 与 <code>transmission-create</code>，内置 3 层路径与排除防护，避免将生成的种子或预览图打包进新种。</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="3" width="18" height="18" rx="2"></rect>
+                <path d="M3 9h18M9 9v12M15 9v12"></path>
+              </svg>
+            </div>
+            <h3>PotPlayer 拼图 + 内置矢量 Logo</h3>
+            <p>顶部独立留白呈现完整媒体信息与右侧透明矢量 Logo，自动换行避让不重叠，内置 SVG 零外部素材落盘。</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="2" y="4" width="20" height="16" rx="2"></rect>
+                <path d="m10 9 5 3-5 3V9z"></path>
+              </svg>
+            </div>
+            <h3>单段与 4×4 动图（GIF / WebP）</h3>
+            <p>支持指定时间段单段动图与 4×4 等间隔动图拼图，调色板优化与 Animated WebP 双输出兼顾清晰度与体积。</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="4 17 10 11 4 5"></polyline>
+                <line x1="12" y1="19" x2="20" y2="19"></line>
+              </svg>
+            </div>
+            <h3>全局 <code>seeder</code> 命令与默认 <code>$PWD</code></h3>
+            <p>短域名即开即用不写盘，主菜单一级入口随时安装/卸载与检查更新；注册命令后在任意目录启动即默认锁定当前目录。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="commands" class="section section--tinted">
+      <div class="container">
+        <div class="section-head section-head--row">
+          <div>
+            <h2>常用命令速查</h2>
+            <p>支持交互菜单与非交互命令行参数，直接复制即可运行</p>
+          </div>
+          <div class="doc-links">
+            <a class="doc-link doc-link--primary" href="https://github.com/Lord2333/seeder_improved/blob/main/USAGE.md" target="_blank" rel="noopener noreferrer">
+              <span>查看完整使用文档 (USAGE.md)</span>
+              <span aria-hidden="true">→</span>
+            </a>
+            <a class="doc-link" href="https://github.com/Lord2333/seeder_improved/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">
+              <span>更新日志 (CHANGELOG.md)</span>
+            </a>
+          </div>
+        </div>
+
+        <div class="commands-list">
+          <div class="command-item">
+            <div class="command-meta">
+              <span class="command-label">短域名临时启动（即开即用不写盘）</span>
+              <code>bash &lt;(curl -sL si.j8.pics)</code>
+            </div>
+            <button type="button" class="copy-btn" data-copy="bash <(curl -sL si.j8.pics)" aria-label="复制短域名临时启动命令">
+              <span class="copy-label">复制</span>
+            </button>
+          </div>
+
+          <div class="command-item">
+            <div class="command-meta">
+              <span class="command-label">一键拉取并安装全局 <code>seeder</code> 命令</span>
+              <code>bash &lt;(curl -sL si.j8.pics) --install</code>
+            </div>
+            <button type="button" class="copy-btn" data-copy="bash <(curl -sL si.j8.pics) --install" aria-label="复制一键安装命令">
+              <span class="copy-label">复制</span>
+            </button>
+          </div>
+
+          <div class="command-item">
+            <div class="command-meta">
+              <span class="command-label">生成 PotPlayer 风格详细模式拼图</span>
+              <code>seeder --generate-thumbnails --thumb-mode detailed</code>
+            </div>
+            <button type="button" class="copy-btn" data-copy="seeder --generate-thumbnails --thumb-mode detailed" aria-label="复制详细拼图命令">
+              <span class="copy-label">复制</span>
+            </button>
+          </div>
+
+          <div class="command-item">
+            <div class="command-meta">
+              <span class="command-label">生成 4×4 Animated WebP 动图拼图</span>
+              <code>seeder --generate-gif-grid --gif-grid 4x4 --gif-format webp</code>
+            </div>
+            <button type="button" class="copy-btn" data-copy="seeder --generate-gif-grid --gif-grid 4x4 --gif-format webp" aria-label="复制动图拼图命令">
+              <span class="copy-label">复制</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <p class="footer-meta">MIT License · SeederImproved v1.0.6</p>
+      <div class="footer-links">
+        <a href="https://github.com/Lord2333/seeder_improved/blob/main/USAGE.md" target="_blank" rel="noopener noreferrer">USAGE.md</a>
+        <span class="footer-sep" aria-hidden="true">·</span>
+        <a href="https://github.com/Lord2333/seeder_improved/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">CHANGELOG.md</a>
+        <span class="footer-sep" aria-hidden="true">·</span>
+        <a href="https://github.com/Lord2333/seeder_improved" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="app.js" defer></script>
+</body>
+</html>
