@@ -11,9 +11,16 @@ SEEDER_INVOKED_CMD="$SCRIPT_INVOKED_PATH"
 # ========================================
 # 版本信息
 # ========================================
-SCRIPT_VERSION="1.0.5"
+SCRIPT_VERSION="1.0.6"
 SCRIPT_APP_ID="seeder_improved"
+SEEDER_GITHUB_RAW_URL_CUSTOM="0"
+if [ -n "${SEEDER_GITHUB_RAW_URL:-}" ]; then
+    SEEDER_GITHUB_RAW_URL_CUSTOM="1"
+fi
 GITHUB_RAW_URL="${SEEDER_GITHUB_RAW_URL:-https://raw.githubusercontent.com/Lord2333/seeder_improved/main/seeder_improved.sh}"
+SHORT_DOMAIN_URL="${SEEDER_SHORT_DOMAIN_URL-https://si.j8.pics}"
+SEEDER_EPHEMERAL_LAUNCH="${SEEDER_EPHEMERAL_LAUNCH:-0}"
+SEEDER_LAUNCH_ORIGIN="${SEEDER_LAUNCH_ORIGIN:-}"
 GITHUB_REPO_URL="${SEEDER_GITHUB_REPO_URL:-https://github.com/Lord2333/seeder_improved}"
 # 可选的远程 SHA-256 文件地址。发布到 GitHub 后可配置为同目录下的 .sha256 文件。
 GITHUB_SHA256_URL="${SEEDER_GITHUB_SHA256_URL:-}"
@@ -214,12 +221,18 @@ init_script_paths() {
     SCRIPT_DIR="$SCRIPT_REAL_DIR"
 }
 
-# 识别当前启动方式：command（通过 PATH 命令启动，如 seeder）或 script（通过脚本文件路径直启）
+# 识别当前启动方式：ephemeral（短域名在线临时启动）、command（通过 PATH 命令启动，如 seeder）或 script（通过脚本文件路径直启）
 detect_launch_mode() {
     local invoked="${1:-${BASH_SOURCE[0]:-$0}}"
     local invoked_dir="" invoked_base="" norm_invoked_dir=""
     local path_entry="" norm_entry=""
     local -a path_parts=()
+
+    if [ "${SEEDER_EPHEMERAL_LAUNCH:-0}" = "1" ]; then
+        SEEDER_LAUNCH_MODE="ephemeral"
+        SEEDER_INVOKED_CMD="${SEEDER_LAUNCH_ORIGIN:-$invoked}"
+        return 0
+    fi
 
     case "$invoked" in
         */*)
@@ -261,6 +274,29 @@ detect_launch_mode() {
             ;;
     esac
     return 0
+}
+
+# 格式化启动模式徽标（供主菜单、版本信息与安装管理菜单共用）
+format_launch_mode_badge() {
+    local origin_host=""
+    if [ "$SEEDER_LAUNCH_MODE" = "ephemeral" ]; then
+        origin_host="${SEEDER_LAUNCH_ORIGIN:-}"
+        origin_host="${origin_host#https://}"
+        origin_host="${origin_host#http://}"
+        while [ -n "$origin_host" ] && [[ "$origin_host" == */ ]]; do
+            origin_host="${origin_host%/}"
+        done
+        origin_host="${origin_host%%/*}"
+        if [ -n "$origin_host" ]; then
+            printf '在线临时启动: %s\n' "$origin_host"
+        else
+            printf '在线临时启动\n'
+        fi
+    elif [ "$SEEDER_LAUNCH_MODE" = "command" ]; then
+        printf '命令模式: %s\n' "${SEEDER_INVOKED_CMD:-seeder}"
+    else
+        printf '脚本直启\n'
+    fi
 }
 
 # 获取当前工作目录的物理规范路径
@@ -847,7 +883,7 @@ load_config_cache() {
                 esac
                 ;;
             LOGO_PATH) LOGO_PATH="$value" ;;
-            HEADER_CUSTOM_TEXT) HEADER_CUSTOM_TEXT="$value" ;;
+            HEADER_CUSTOM_TEXT) ;; # 已弃用，静默忽略旧配置缓存中的顶部自定义附注
             TIMESTAMP_POS)
                 lower_val=$(to_lower "$value")
                 if validate_timestamp_pos "$lower_val"; then
@@ -931,7 +967,7 @@ save_config_cache() {
         "$save_last_src" "$RECENT_DIR_1" "$RECENT_DIR_2" "$RECENT_DIR_3" "$RECENT_DIR_4" "$RECENT_DIR_5" \
         "$save_torrent_mode" "$save_torrent_dir" "$TRACKER_URL" "$PIECE_SIZE" \
         "$IS_PRIVATE" "$SHOW_PROGRESS" "$INCLUDE_THUMBS" \
-        "$LOGO_PATH" "$HEADER_CUSTOM_TEXT" "$save_ts_pos" "$save_canvas_w" \
+        "$LOGO_PATH" "$save_ts_pos" "$save_canvas_w" \
         "$save_gif_fmt" "$save_gif_mb" "$save_gif_grid" "$save_gif_clip"; do
         if [[ "$val" == *$'\n'* ]] || [[ "$val" == *$'\r'* ]]; then
             color_echo "33" "⚠️ 配置值包含非法换行符，已拒绝保存缓存" >&2
@@ -993,7 +1029,6 @@ save_config_cache() {
             printf 'SHOW_PROGRESS=%s\n' "$SHOW_PROGRESS"
             printf 'INCLUDE_THUMBS=%s\n' "$INCLUDE_THUMBS"
             printf 'LOGO_PATH=%s\n' "$LOGO_PATH"
-            printf 'HEADER_CUSTOM_TEXT=%s\n' "$HEADER_CUSTOM_TEXT"
             printf 'TIMESTAMP_POS=%s\n' "$save_ts_pos"
             printf 'THUMB_CANVAS_WIDTH=%s\n' "$save_canvas_w"
             printf 'GIF_FORMAT=%s\n' "$save_gif_fmt"
@@ -1540,7 +1575,7 @@ format_logo_status_brief() {
 # 主菜单（顶部常驻任务上下文状态栏，启动零递归扫描）
 main_menu() {
     local choice="" mode_badge="" kind_label="" torrent_mode_label=""
-    local tracker_brief="" logo_brief=""
+    local tracker_brief="" logo_brief="" install_badge=""
 
     INTERACTIVE_MODE="1"
     while true; do
@@ -1548,10 +1583,15 @@ main_menu() {
         analyze_source_path || true
         sync_torrent_dir_with_src
 
-        if [ "$SEEDER_LAUNCH_MODE" = "command" ]; then
-            mode_badge="命令模式: ${SEEDER_INVOKED_CMD:-seeder}"
+        mode_badge=$(format_launch_mode_badge)
+        detect_install_status "seeder"
+        if [ "$INSTALL_STATUS_USER_STATE" = "copy" ] || [ "$INSTALL_STATUS_USER_STATE" = "symlink" ] || \
+            [ "$INSTALL_STATUS_SYSTEM_STATE" = "copy" ] || [ "$INSTALL_STATUS_SYSTEM_STATE" = "symlink" ]; then
+            install_badge="已安装"
+        elif [ "$INSTALL_STATUS_USER_STATE" = "foreign" ] || [ "$INSTALL_STATUS_SYSTEM_STATE" = "foreign" ]; then
+            install_badge="冲突"
         else
-            mode_badge="脚本直启"
+            install_badge="未安装"
         fi
         kind_label=$(format_source_kind)
         if [ "$TORRENT_DIR_MODE" = "fixed" ]; then
@@ -1578,12 +1618,13 @@ main_menu() {
         echo "种子输出: ${TORRENT_DIR:-未设置}（${torrent_mode_label}）"
         echo "Tracker : $tracker_brief | Logo: $logo_brief"
         echo "----------------------------------------"
-        echo "1. 基础设置（目录/种子/Logo/动图/安装）"
+        echo "1. 基础设置（目录/种子/Logo/动图）"
         echo "2. 生成种子文件"
         echo "3. 快捷功能（缩略图/动图/上传/MediaInfo）"
         echo "4. 切换任务目录 / 点选单个视频"
-        echo "5. 检查更新"
-        echo "6. 显示版本信息"
+        echo "5. 安装/卸载 seeder 命令（${install_badge}）"
+        echo "6. 检查更新"
+        echo "7. 显示版本信息"
         echo "0. 退出"
         show_separator
         if ! IFS= read -rp "请选择功能: " choice; then
@@ -1595,8 +1636,9 @@ main_menu() {
             2) generate_torrent ;;
             3) quick_functions ;;
             4) choose_dir ;;
-            5) check_update ;;
-            6) show_version_info ;;
+            5) manage_command_install_menu ;;
+            6) check_update ;;
+            7) show_version_info ;;
             0)
                 echo "感谢使用 Seeder Improved！"
                 exit 0
@@ -1729,14 +1771,12 @@ INSTALL_NAME="seeder"
 PURGE_DATA="0"
 # Phase 2 (REQ-04) 持久化与会话配置项
 LOGO_PATH=""
-HEADER_CUSTOM_TEXT=""
+HEADER_CUSTOM_TEXT="" # 已弃用，仅保留兼容占位（不再写入缓存或渲染）
 TIMESTAMP_POS="bottom-center"
 THUMB_CANVAS_WIDTH="2048"
 CLI_LOGO_PATH=""
 NO_LOGO="0"
 NO_HEADER="0"
-CLI_HEADER_NOTE=""
-CLI_HEADER_NOTE_SET="0"
 # Phase 3 (REQ-01) 持久化与会话配置项
 GIF_FORMAT="$DEFAULT_GIF_FORMAT"
 GIF_MAX_MB="$DEFAULT_GIF_SINGLE_MAX_MB"
@@ -1799,15 +1839,13 @@ configure_header_logo_settings() {
         echo "自定义覆盖路径 : $default_logo_state"
         [ -n "${SEEDER_LOGO_PATH:-}" ] && echo "环境变量覆盖   : SEEDER_LOGO_PATH=$SEEDER_LOGO_PATH"
         [ "${NO_LOGO:-0}" = "1" ] && echo "本次禁用标志   : --no-logo（已启用）"
-        echo "顶部自定义附注 : $([ -n "$HEADER_CUSTOM_TEXT" ] && printf '%s' "$HEADER_CUSTOM_TEXT" || printf '未设置')"
-        echo "顶部信息栏开关 : $([ "${NO_HEADER:-0}" = "1" ] && printf '本次已禁用 (--no-header)' || printf '开启（默认）')"
+        echo "顶部信息栏开关 : $([ "${NO_HEADER:-0}" = "1" ] && printf '本次已禁用 (--no-header)' || printf '开启（默认，紧凑半帧高 0.50×）')"
         echo "单格时间戳位置 : $TIMESTAMP_POS"
         echo "静态详图画布宽 : ${THUMB_CANVAS_WIDTH}px"
         show_separator
         echo "1. 设置 Logo 路径（留空恢复默认内置 SVG，输入 builtin 强制内置，输入 none 永久关闭）"
-        echo "2. 设置顶部留白区自定义附注文字（留空清除）"
-        echo "3. 设置单格时间戳位置（bottom-center / bottom-right / off）"
-        echo "4. 设置静态 4×4 拼图目标画布宽度（960-4096 偶数，默认 2048）"
+        echo "2. 设置单格时间戳位置（bottom-center / bottom-right / off）"
+        echo "3. 设置静态 4×4 拼图目标画布宽度（960-4096 偶数，默认 2048）"
         echo "0. 返回设置菜单"
         show_separator
 
@@ -1863,27 +1901,6 @@ configure_header_logo_settings() {
                 pause_and_continue
                 ;;
             2)
-                if ! IFS= read -rp "请输入顶部留白区自定义附注（单行文本，直接回车清除）: " input; then
-                    printf '\n'
-                    return 0
-                fi
-                if [[ "$input" == *$'\n'* ]] || [[ "$input" == *$'\r'* ]]; then
-                    color_echo "31" "错误: 自定义附注不能包含换行符"
-                    pause_and_continue
-                    continue
-                fi
-                HEADER_CUSTOM_TEXT="$input"
-                CLI_HEADER_NOTE=""
-                CLI_HEADER_NOTE_SET="0"
-                if [ -n "$HEADER_CUSTOM_TEXT" ]; then
-                    color_echo "32" "✓ 已设置顶部自定义附注: $HEADER_CUSTOM_TEXT"
-                else
-                    color_echo "32" "✓ 已清除顶部自定义附注"
-                fi
-                [ "$NO_CACHE" != "1" ] && save_config_cache
-                pause_and_continue
-                ;;
-            3)
                 echo "可选时间戳位置:"
                 echo "  1) bottom-center（底部居中，默认）"
                 echo "  2) bottom-right（底部右侧）"
@@ -1908,7 +1925,7 @@ configure_header_logo_settings() {
                 [ "$NO_CACHE" != "1" ] && save_config_cache
                 pause_and_continue
                 ;;
-            4)
+            3)
                 if ! IFS= read -rp "请输入静态 4×4 拼图目标画布宽度（960-4096 偶数，当前 ${THUMB_CANVAS_WIDTH}，回车不变）: " input; then
                     printf '\n'
                     return 0
@@ -2642,8 +2659,7 @@ show_current_settings() {
     echo "进度显示: $([ "$SHOW_PROGRESS" = "1" ] && printf '开启' || printf '关闭')"
     echo "缩略图加入种子: $([ "$INCLUDE_THUMBS" = "y" ] && printf '是' || printf '否')"
     echo "拼图 Logo: $logo_detail"
-    echo "顶部信息栏: $([ "${NO_HEADER:-0}" = "1" ] && printf '本次已禁用 (--no-header)' || printf '开启')"
-    echo "顶部自定义附注: $([ -n "$HEADER_CUSTOM_TEXT" ] && printf '%s' "$HEADER_CUSTOM_TEXT" || printf '未设置')"
+    echo "顶部信息栏: $([ "${NO_HEADER:-0}" = "1" ] && printf '本次已禁用 (--no-header)' || printf '开启（紧凑半帧高 0.50×）')"
     echo "拼图时间戳位置: $TIMESTAMP_POS"
     echo "静态详图画布宽: ${THUMB_CANVAS_WIDTH}px"
     echo "动图默认格式: $GIF_FORMAT"
@@ -5183,12 +5199,118 @@ wrap_header_lines() {
     }'
 }
 
-# 统一 PotPlayer 风格顶部白底 Header + 右侧 Logo 渲染器（服务静态 4x4、合并缩略图、Phase 3 动图 4x4 拼图）
+# 按单帧高度 cell_h 计算方案 D 半帧高紧凑顶栏高度（0.50× cell_h，严格偶数对齐，带可读下限 min_h 且不高于 cell_h）
+# 用法: compute_compact_header_height <cell_h_even> [min_h_even]
+compute_compact_header_height() {
+    local cell_h="$1"
+    local min_h="${2:-84}"
+    local half_h=0 h=0
+
+    if ! [[ "$cell_h" =~ ^[1-9][0-9]*$ ]]; then
+        return 1
+    fi
+    if ! [[ "$min_h" =~ ^[1-9][0-9]*$ ]]; then
+        min_h=84
+    fi
+
+    # ceil_even(cell_h / 2)：例如 280 -> 140，174 -> 88，270 -> 136，198 -> 100
+    half_h=$(( (10#$cell_h / 2 + 1) / 2 * 2 ))
+    h="$half_h"
+    if (( h < 10#$min_h )); then
+        h=$(( (10#$min_h + 1) / 2 * 2 ))
+    fi
+    # 任何场景下顶栏高度绝不高于当前单帧高度（严格偶数对齐）
+    if (( h > 10#$cell_h )); then
+        h=$(( (10#$cell_h / 2) * 2 ))
+    fi
+    if (( h < 32 )); then
+        h=32
+    fi
+    printf '%d\n' "$h"
+}
+
+# 按固定顶栏高度 H（方案 D 紧凑半帧高）、画布宽 W 与折后行数 L 计算居中排版指标：font_px line_h pad_y
+compute_fixed_header_typography() {
+    local w="$1"
+    local h="$2"
+    local lines="$3"
+
+    LC_ALL=C awk -v W="$w" -v H="$h" -v L="$lines" 'BEGIN {
+        if (L < 1) L = 1
+        min_pad = int(H * 0.05 + 0.5)
+        if (min_pad < 3) min_pad = 3
+        if (min_pad > 16) min_pad = 16
+        if (min_pad * 2 >= H - L * 7) min_pad = int((H - L * 7) / 2)
+        if (min_pad < 2) min_pad = 2
+
+        if (L <= 3) {
+            fill = 0.78
+            lh_ratio = 1.24
+        } else if (L == 4) {
+            fill = 0.81
+            lh_ratio = 1.22
+        } else {
+            fill = 0.86
+            lh_ratio = 1.20
+        }
+        if (H <= 84) lh_ratio = (L >= 5 ? 1.16 : 1.18)
+        if (H <= 64) lh_ratio = 1.14
+
+        f_h = int((H * fill) / ((L - 1) * lh_ratio + 1) + 0.5)
+
+        max_f = 46
+        if (W > 2400) {
+            max_f = int(W * 0.020 + 0.5)
+            if (max_f > 72) max_f = 72
+        }
+        f_w = int(W * 0.032 + 0.5)
+        if (f_w < 12) f_w = 12
+        if (f_w > max_f) f_w = max_f
+
+        f = (f_h < f_w ? f_h : f_w)
+        if (f > max_f) f = max_f
+        if (f < 8) f = 8
+
+        lh = int(f * lh_ratio + 0.5)
+        if (lh < f + 2) lh = f + 2
+
+        usable_h = H - 2 * min_pad
+        while (f > 7 && ((L - 1) * lh + f > usable_h)) {
+            if (lh > f + 2) {
+                lh--
+            } else {
+                f--
+                lh = int(f * lh_ratio + 0.5)
+                if (lh < f + 2) lh = f + 2
+            }
+        }
+        while (f > 6 && ((L - 1) * lh + f > H - 4)) {
+            if (lh > f + 1) {
+                lh--
+            } else {
+                f--
+                lh = f + 1
+            }
+        }
+
+        vh = (L - 1) * lh + f
+        py = int((H - vh) / 2)
+        if (py < 2) py = 2
+        if (py + vh > H) {
+            py = int((H - vh) / 2)
+            if (py < 0) py = 0
+        }
+        printf "%d %d %d\n", f, lh, py
+    }'
+}
+
+# 统一 PotPlayer 风格顶部白底 Header + 右侧 Logo 渲染器（服务静态 4x4、合并缩略图、Phase 3 动图 RxC 拼图）
 # 用法:
-#   render_header_strip <width_even> <output_png> <mode> [args...]
-#     mode="video"   : 使用当前 get_video_info 填充的 VIDEO_INFO_* 变量与 HEADER_CUSTOM_TEXT
-#     mode="combined": args = <dir_name> <video_count> <total_size_human> <total_bytes_comma>
-#     mode="lines"   : args = 若干条 "wrap_flag|zh_label|ascii_label|value"
+#   render_header_strip <width_even> <output_png> <mode> [target_h_even] [args...]
+#     target_h_even : 可选固定顶栏高度（正整数，内部偶数对齐；调用方传入 compute_compact_header_height 算得的方案 D 紧凑半帧高；传入 "" 或 "0" 时回退自适应高度）
+#     mode="video"   : [target_h_even]，使用当前 get_video_info 填充的 VIDEO_INFO_* 变量（精简 4 项：文件名/大小/分辨率/时长）
+#     mode="combined": [target_h_even] <dir_name> <video_count> <total_size_human> [total_bytes_comma]（精简 3 项：目录/视频数/总大小；传 5 参首参为 target_h_even，传 4 参兼容旧签名，total_bytes_comma 仅作兼容保留不再渲染）
+#     mode="lines"   : [target_h_even] 若干条 "wrap_flag|zh_label|ascii_label|value"
 # 返回:
 #   0 = 渲染成功（设置 RENDERED_HEADER_HEIGHT / RENDERED_HEADER_HAS_LOGO / RENDERED_HEADER_ENGINE）
 #   2 = 因 NO_HEADER=1 跳过渲染
@@ -5210,13 +5332,41 @@ render_header_strip() {
         return 1
     fi
 
+    local target_h="" use_fixed_h=0 fixed_H=0
+    case "$mode" in
+        video)
+            if [ $# -ge 1 ]; then
+                target_h="$1"
+                shift
+            fi
+            ;;
+        combined)
+            if [ $# -ge 5 ]; then
+                target_h="$1"
+                shift
+            fi
+            ;;
+        lines)
+            if [ $# -ge 1 ] && [[ "$1" != *"|"* ]]; then
+                if [ -z "$1" ] || [[ "$1" =~ ^[0-9]+$ ]]; then
+                    target_h="$1"
+                    shift
+                fi
+            fi
+            ;;
+    esac
+
+    if [ -n "$target_h" ] && [ "$target_h" != "0" ]; then
+        if ! [[ "$target_h" =~ ^[1-9][0-9]*$ ]]; then
+            return 1
+        fi
+        fixed_H=$(( (10#$target_h + 1) / 2 * 2 ))
+        use_fixed_h=1
+    fi
+
     local W=0
     W=$(( (10#$target_w + 1) / 2 * 2 ))
     local engine="" use_ascii=0 dt_font="" ass_font_name="Sans" ass_fontsdir_opt=""
-    local custom_note="${HEADER_CUSTOM_TEXT:-}"
-    if [ "${CLI_HEADER_NOTE_SET:-0}" = "1" ]; then
-        custom_note="$CLI_HEADER_NOTE"
-    fi
 
     # 1. 决定文字渲染引擎：Level 1 libass 优先；Level 2 drawtext 回退（严禁 DroidSansFallbackFull）
     if ffmpeg_has_filter "ass"; then
@@ -5241,19 +5391,19 @@ render_header_strip() {
         return 1
     fi
 
-    # 2. 组装原始文本行记录（wrap_flag<TAB>label<TAB>value）
+    # 2. 组装精简文本行记录（wrap_flag<TAB>label<TAB>value；不再输出解码器与备注行）
     local -a raw_records=()
-    local res_str="" codec_str="" dur_str="" acodec_disp=""
+    local res_str="" dur_str=""
     local clean_val="" item="" wflag="" zlbl="" albl="" lval="" lbl=""
 
     if [ "$mode" = "video" ]; then
         clean_val=$(printf '%s' "${VIDEO_INFO_FILENAME:-Unknown}" | LC_ALL=C tr '\t\r\n' '   ')
         if [ "$use_ascii" = "1" ]; then
             raw_records+=("2	File: 	${clean_val}")
-            raw_records+=("1	Size: 	${VIDEO_INFO_SIZE_HUMAN:-0B} (${VIDEO_INFO_BYTES_COMMA:-0} bytes)")
+            raw_records+=("1	Size: 	${VIDEO_INFO_SIZE_HUMAN:-0B}")
         else
             raw_records+=("2	文件名: 	${clean_val}")
-            raw_records+=("1	大小: 	${VIDEO_INFO_SIZE_HUMAN:-0B} (${VIDEO_INFO_BYTES_COMMA:-0} bytes)")
+            raw_records+=("1	大小: 	${VIDEO_INFO_SIZE_HUMAN:-0B}")
         fi
 
         if [ -n "${VIDEO_INFO_WIDTH:-}" ] && [ -n "${VIDEO_INFO_HEIGHT:-}" ]; then
@@ -5275,16 +5425,6 @@ render_header_strip() {
             raw_records+=("1	分辨率: 	${res_str}")
         fi
 
-        acodec_disp="${VIDEO_INFO_ACODEC:-无}"
-        if [ "$use_ascii" = "1" ]; then
-            [ "$acodec_disp" = "无" ] && acodec_disp="None"
-            codec_str="Video ${VIDEO_INFO_VCODEC:-Unknown}, Audio ${acodec_disp}"
-            raw_records+=("1	Codec: 	${codec_str}")
-        else
-            codec_str="${VIDEO_INFO_VCODEC:-Unknown}, 音频解码器: ${acodec_disp}"
-            raw_records+=("1	视频解码器: 	${codec_str}")
-        fi
-
         dur_str="${VIDEO_INFO_DURATION_HMS:-Unknown}"
         [ "$dur_str" = "Unknown" ] && [ -n "${VIDEO_INFO_DURATION:-}" ] && dur_str="$VIDEO_INFO_DURATION"
         if [ "$use_ascii" = "1" ]; then
@@ -5292,34 +5432,19 @@ render_header_strip() {
         else
             raw_records+=("1	时长: 	${dur_str}")
         fi
-
-        if [ -n "$custom_note" ]; then
-            clean_val=$(printf '%s' "$custom_note" | LC_ALL=C tr '\t\r\n' '   ')
-            if [ "$use_ascii" = "1" ]; then
-                raw_records+=("2	Note: 	${clean_val}")
-            else
-                raw_records+=("2	备注: 	${clean_val}")
-            fi
-        fi
     elif [ "$mode" = "combined" ]; then
         local c_dir="${1:-}" c_count="${2:-0}" c_size_human="${3:-0B}" c_bytes_comma="${4:-0}"
+        # c_bytes_comma 保留用于向后兼容 5 参/4 参签名分派（不再渲染字节数标注）
+        : "$c_bytes_comma"
         clean_val=$(printf '%s' "$c_dir" | LC_ALL=C tr '\t\r\n' '   ')
         if [ "$use_ascii" = "1" ]; then
             raw_records+=("2	Directory: 	${clean_val}")
             raw_records+=("1	Videos: 	${c_count}")
-            raw_records+=("1	Total Size: 	${c_size_human} (${c_bytes_comma} bytes)")
+            raw_records+=("1	Total Size: 	${c_size_human}")
         else
             raw_records+=("2	目录: 	${clean_val}")
             raw_records+=("1	视频数: 	${c_count}")
-            raw_records+=("1	总大小: 	${c_size_human} (${c_bytes_comma} bytes)")
-        fi
-        if [ -n "$custom_note" ]; then
-            clean_val=$(printf '%s' "$custom_note" | LC_ALL=C tr '\t\r\n' '   ')
-            if [ "$use_ascii" = "1" ]; then
-                raw_records+=("2	Note: 	${clean_val}")
-            else
-                raw_records+=("2	备注: 	${clean_val}")
-            fi
+            raw_records+=("1	总大小: 	${c_size_human}")
         fi
     elif [ "$mode" = "lines" ]; then
         for item in "$@"; do
@@ -5344,103 +5469,261 @@ render_header_strip() {
     local base_lines="${#raw_records[@]}"
     (( base_lines > 0 )) || return 1
 
-    # 3. 响应式排版基础度量（严格对齐 TASK_SPEC §3.4.3）
-    local metrics="" font_px=24 line_h=33 pad_y=20 margin_x=16 logo_gap=16
-    metrics=$(LC_ALL=C awk -v W="$W" 'BEGIN {
-        f = int(W * 0.020 + 0.5)
-        if (f < 13) f = 13
-        if (f > 46) f = 46
-        lh = int(f * 1.38 + 0.5)
-        py = int(f * 0.85 + 0.5)
-        mx = int(W * 0.022 + 0.5)
-        if (mx < 12) mx = 12
-        lg = int(W * 0.020 + 0.5)
-        if (lg < 14) lg = 14
-        printf "%d %d %d %d %d\n", f, lh, py, mx, lg
-    }')
-    read -r font_px line_h pad_y margin_x logo_gap <<< "$metrics"
-
+    # 3. 建立沙盒并计算水平边距 / Logo 尺寸 / 响应式垂直居中排版指标
     local hdr_dir=""
     hdr_dir=$(mktemp -d) || return 1
     hdr_dir=$(normalize_path "$hdr_dir") || { rm -rf -- "$hdr_dir"; return 1; }
     register_temp_path "$hdr_dir" || { rm -rf -- "$hdr_dir"; return 1; }
 
-    # 4. 探测并沙盒准备右侧 Logo
-    local has_logo=0 logo_cand="" est_H=0 est_logo_h=0 est_logo_w=0
-    est_H=$(LC_ALL=C awk -v py="$pad_y" -v lh="$line_h" -v L="$base_lines" 'BEGIN {
-        h = py * 2 + L * lh
-        if (h % 2 != 0) h++
-        print h
-    }')
-    est_logo_h=$(LC_ALL=C awk -v h="$est_H" 'BEGIN { v = int(h * 0.72 + 0.5); print (v < 16 ? 16 : v) }')
-    est_logo_w=$(LC_ALL=C awk -v W="$W" -v h="$est_H" 'BEGIN {
-        a = int(W * 0.22 + 0.5); b = int(h * 2.2 + 0.5)
-        v = (a < b ? a : b); print (v < 16 ? 16 : v)
-    }')
-
-    if logo_cand=$(resolve_effective_logo 2>/dev/null) && [ -n "$logo_cand" ]; then
-        if prepare_logo_png "$logo_cand" "$hdr_dir/logo_in.png" "$est_logo_w" "$est_logo_h" && \
-            [ -s "$hdr_dir/logo_in.png" ]; then
-            has_logo=1
-        fi
-    fi
-
-    # 5. 两轮收敛计算最终折行、偶高度 H、Logo 最大盒与文本防重叠硬裁切边界 max_text_x
+    local metrics="" font_px=24 line_h=29 pad_y=14 margin_x=16 logo_gap=16
+    local has_logo=0 logo_cand="" H=0 logo_max_h=0 logo_max_w=0
+    local max_text_px=0 max_text_x=0 wrap_w=0 wrapped_block="" line_count=0 line_count2=0
+    local f1=0 f2=0 f_cap=0 best_f=0 best_lines=0 lo=0 hi=0 mid=0 try_wrap_w=0 try_wrapped="" try_lines=0 best_wrapped=""
     local raw_block="" rec=""
     for rec in "${raw_records[@]}"; do
         raw_block="${raw_block}${rec}"$'\n'
     done
 
-    local H="$est_H" logo_max_h="$est_logo_h" logo_max_w="$est_logo_w"
-    local prev_logo_w="$est_logo_w" max_text_px=0 max_text_x=0 wrapped_block="" line_count=0
-    local pass=0
+    if [ "$use_fixed_h" = "1" ]; then
+        # 固定顶栏高度模式（方案 D 紧凑半帧高）：H 锁定为 fixed_H，按 (W, H, L) 反算居中字号/行距/内边距与 Logo 盒
+        H="$fixed_H"
+        metrics=$(LC_ALL=C awk -v W="$W" -v H="$H" 'BEGIN {
+            mx = int(W * 0.022 + 0.5)
+            if (mx < 12) mx = 12
+            lg = int(W * 0.020 + 0.5)
+            if (lg < 14) lg = 14
+            lmh = int(H * 0.84 + 0.5)
+            if (lmh < 16) lmh = 16
+            if (H > 4 && lmh > H - 4) lmh = H - 4
+            a = int(W * 0.22 + 0.5)
+            b = int(H * 2.2 + 0.5)
+            lmw = (a < b ? a : b)
+            if (lmw < 16) lmw = 16
+            printf "%d %d %d %d\n", mx, lg, lmh, lmw
+        }')
+        read -r margin_x logo_gap logo_max_h logo_max_w <<< "$metrics"
 
-    for pass in 1 2; do
+        if logo_cand=$(resolve_effective_logo 2>/dev/null) && [ -n "$logo_cand" ]; then
+            if prepare_logo_png "$logo_cand" "$hdr_dir/logo_in.png" "$logo_max_w" "$logo_max_h" && \
+                [ -s "$hdr_dir/logo_in.png" ]; then
+                has_logo=1
+            fi
+        fi
+
         if [ "$has_logo" = "1" ]; then
-            max_text_px=$(( W - margin_x - logo_max_w - logo_gap - margin_x ))
+            max_text_x=$(( W - margin_x - logo_max_w - logo_gap ))
         else
-            max_text_px=$(( W - margin_x - margin_x ))
+            max_text_x=$(( W - margin_x ))
         fi
-        if (( max_text_px < font_px * 4 )); then
-            max_text_px=$(( font_px * 4 ))
+        max_text_x=$(( (max_text_x / 2) * 2 ))
+        if (( max_text_x < margin_x + 32 )); then
+            max_text_x=$(( (W / 2) * 2 ))
+        fi
+        if (( max_text_x > W )); then
+            max_text_x="$W"
+        fi
+        max_text_px=$(( max_text_x - margin_x ))
+        if (( max_text_px < 32 )); then
+            max_text_px=32
         fi
 
-        wrapped_block=$(printf '%s' "$raw_block" | wrap_header_lines "$font_px" "$max_text_px")
+        # Pass 1：按基础行数（video=4, combined=3）计算字号并折行
+        metrics=$(compute_fixed_header_typography "$W" "$H" "$base_lines")
+        read -r font_px line_h pad_y <<< "$metrics"
+        f1="$font_px"
+        wrap_w="$max_text_px"
+        if (( 10#$wrap_w < 10#$font_px * 4 )); then
+            wrap_w=$(( 10#$font_px * 4 ))
+        fi
+        wrapped_block=$(printf '%s' "$raw_block" | wrap_header_lines "$font_px" "$wrap_w")
         line_count=$(LC_ALL=C awk 'END { print NR }' <<< "$wrapped_block")
         (( line_count > 0 )) || line_count="$base_lines"
 
-        H=$(LC_ALL=C awk -v py="$pad_y" -v lh="$line_h" -v L="$line_count" 'BEGIN {
-            h = py * 2 + L * lh
+        # Pass 2：若折行导致总行数增加（如文件名/目录名折为 2 行），按新行数收缩字号并重算折行，保持 H 严格不变
+        if [ "$line_count" -ne "$base_lines" ]; then
+            metrics=$(compute_fixed_header_typography "$W" "$H" "$line_count")
+            read -r font_px line_h pad_y <<< "$metrics"
+            f2="$font_px"
+            wrap_w="$max_text_px"
+            if (( 10#$wrap_w < 10#$font_px * 4 )); then
+                wrap_w=$(( 10#$font_px * 4 ))
+            fi
+            wrapped_block=$(printf '%s' "$raw_block" | wrap_header_lines "$font_px" "$wrap_w")
+            line_count2=$(LC_ALL=C awk 'END { print NR }' <<< "$wrapped_block")
+            (( line_count2 > 0 )) || line_count2="$line_count"
+            if (( 10#$line_count2 < 10#$line_count )); then
+                # 临界长度在收缩字号后回退至更少行数：在 [f2, hi] 上二分查找保持折后行数 <= line_count2 的最大字号，零震荡
+                best_f="$f2"
+                best_wrapped="$wrapped_block"
+                best_lines="$line_count2"
+                f_cap=$(( 10#$f1 - 1 ))
+                if (( 10#$line_count2 > 10#$base_lines )); then
+                    metrics=$(compute_fixed_header_typography "$W" "$H" "$line_count2")
+                    read -r hi _ _ <<< "$metrics"
+                    if (( 10#$hi < 10#$f_cap )); then
+                        f_cap="$hi"
+                    fi
+                fi
+                if (( 10#$f2 < 10#$f_cap )); then
+                    lo=$(( 10#$f2 + 1 ))
+                    hi=$(( 10#$f_cap ))
+                    while (( lo <= hi )); do
+                        mid=$(( (lo + hi) / 2 ))
+                        try_wrap_w="$max_text_px"
+                        if (( 10#$try_wrap_w < mid * 4 )); then
+                            try_wrap_w=$(( mid * 4 ))
+                        fi
+                        try_wrapped=$(printf '%s' "$raw_block" | wrap_header_lines "$mid" "$try_wrap_w")
+                        try_lines=$(LC_ALL=C awk 'END { print NR }' <<< "$try_wrapped")
+                        (( try_lines > 0 )) || try_lines="$line_count"
+                        if (( 10#$try_lines <= 10#$line_count2 )); then
+                            best_f="$mid"
+                            best_wrapped="$try_wrapped"
+                            best_lines="$try_lines"
+                            lo=$(( mid + 1 ))
+                        else
+                            hi=$(( mid - 1 ))
+                        fi
+                    done
+                fi
+                font_px="$best_f"
+                line_count="$best_lines"
+                wrapped_block="$best_wrapped"
+                metrics=$(LC_ALL=C awk -v H="$H" -v L="$line_count" -v f="$font_px" 'BEGIN {
+                    if (L < 1) L = 1
+                    min_pad = int(H * 0.05 + 0.5)
+                    if (min_pad < 3) min_pad = 3
+                    if (min_pad > 16) min_pad = 16
+                    if (min_pad * 2 >= H - L * 7) min_pad = int((H - L * 7) / 2)
+                    if (min_pad < 2) min_pad = 2
+
+                    if (L <= 3) lh_ratio = 1.24
+                    else if (L == 4) lh_ratio = 1.22
+                    else lh_ratio = 1.20
+                    if (H <= 84) lh_ratio = (L >= 5 ? 1.16 : 1.18)
+                    if (H <= 64) lh_ratio = 1.14
+
+                    lh = int(f * lh_ratio + 0.5)
+                    if (lh < f + 2) lh = f + 2
+
+                    usable_h = H - 2 * min_pad
+                    while (lh > f + 2 && ((L - 1) * lh + f > usable_h)) {
+                        lh--
+                    }
+                    while (lh > f + 1 && ((L - 1) * lh + f > H - 4)) {
+                        lh--
+                    }
+
+                    vh = (L - 1) * lh + f
+                    py = int((H - vh) / 2)
+                    if (py < 2) py = 2
+                    if (py + vh > H) {
+                        py = int((H - vh) / 2)
+                        if (py < 0) py = 0
+                    }
+                    printf "%d %d\n", lh, py
+                }')
+                read -r line_h pad_y <<< "$metrics"
+            elif [ "$line_count2" -ne "$line_count" ]; then
+                line_count="$line_count2"
+                pad_y=$(LC_ALL=C awk -v H="$H" -v L="$line_count" -v f="$font_px" -v lh="$line_h" 'BEGIN {
+                    vh = (L - 1) * lh + f
+                    py = int((H - vh) / 2)
+                    if (py < 2) py = 2
+                    if (py + vh > H) {
+                        py = int((H - vh) / 2)
+                        if (py < 0) py = 0
+                    }
+                    print py
+                }')
+            fi
+        fi
+    else
+        # 兼容回退模式（未传 target_h 时）：按画布宽 W 与折后行数自适应计算偶数高度 H
+        local est_H=0 est_logo_h=0 est_logo_w=0 prev_logo_w=0 pass=0
+        metrics=$(LC_ALL=C awk -v W="$W" 'BEGIN {
+            f = int(W * 0.020 + 0.5)
+            if (f < 13) f = 13
+            if (f > 46) f = 46
+            lh = int(f * 1.38 + 0.5)
+            py = int(f * 0.85 + 0.5)
+            mx = int(W * 0.022 + 0.5)
+            if (mx < 12) mx = 12
+            lg = int(W * 0.020 + 0.5)
+            if (lg < 14) lg = 14
+            printf "%d %d %d %d %d\n", f, lh, py, mx, lg
+        }')
+        read -r font_px line_h pad_y margin_x logo_gap <<< "$metrics"
+
+        est_H=$(LC_ALL=C awk -v py="$pad_y" -v lh="$line_h" -v f="$font_px" -v L="$base_lines" 'BEGIN {
+            h = py * 2 + (L - 1) * lh + f
             if (h % 2 != 0) h++
             print h
         }')
-        logo_max_h=$(LC_ALL=C awk -v h="$H" 'BEGIN { v = int(h * 0.72 + 0.5); print (v < 16 ? 16 : v) }')
-        logo_max_w=$(LC_ALL=C awk -v W="$W" -v h="$H" 'BEGIN {
+        est_logo_h=$(LC_ALL=C awk -v h="$est_H" 'BEGIN { v = int(h * 0.84 + 0.5); if (v < 16) v = 16; if (h > 4 && v > h - 4) v = h - 4; print v }')
+        est_logo_w=$(LC_ALL=C awk -v W="$W" -v h="$est_H" 'BEGIN {
             a = int(W * 0.22 + 0.5); b = int(h * 2.2 + 0.5)
             v = (a < b ? a : b); print (v < 16 ? 16 : v)
         }')
 
-        if [ "$has_logo" != "1" ] || [ "$logo_max_w" -le "$prev_logo_w" ]; then
-            break
+        if logo_cand=$(resolve_effective_logo 2>/dev/null) && [ -n "$logo_cand" ]; then
+            if prepare_logo_png "$logo_cand" "$hdr_dir/logo_in.png" "$est_logo_w" "$est_logo_h" && \
+                [ -s "$hdr_dir/logo_in.png" ]; then
+                has_logo=1
+            fi
         fi
-        prev_logo_w="$logo_max_w"
-    done
 
-    if [ "$has_logo" = "1" ]; then
-        max_text_x=$(( W - margin_x - logo_max_w - logo_gap ))
-    else
-        max_text_x=$(( W - margin_x ))
-    fi
-    # 保证偶数对齐，且不越过右边界
-    max_text_x=$(( (max_text_x / 2) * 2 ))
-    if (( max_text_x < margin_x + 32 )); then
-        max_text_x=$(( (W / 2) * 2 ))
-    fi
-    if (( max_text_x > W )); then
-        max_text_x="$W"
+        H="$est_H"
+        logo_max_h="$est_logo_h"
+        logo_max_w="$est_logo_w"
+        prev_logo_w="$est_logo_w"
+
+        for pass in 1 2; do
+            if [ "$has_logo" = "1" ]; then
+                max_text_px=$(( W - margin_x - logo_max_w - logo_gap - margin_x ))
+            else
+                max_text_px=$(( W - margin_x - margin_x ))
+            fi
+            if (( max_text_px < font_px * 4 )); then
+                max_text_px=$(( font_px * 4 ))
+            fi
+
+            wrapped_block=$(printf '%s' "$raw_block" | wrap_header_lines "$font_px" "$max_text_px")
+            line_count=$(LC_ALL=C awk 'END { print NR }' <<< "$wrapped_block")
+            (( line_count > 0 )) || line_count="$base_lines"
+
+            H=$(LC_ALL=C awk -v py="$pad_y" -v lh="$line_h" -v f="$font_px" -v L="$line_count" 'BEGIN {
+                h = py * 2 + (L - 1) * lh + f
+                if (h % 2 != 0) h++
+                print h
+            }')
+            logo_max_h=$(LC_ALL=C awk -v h="$H" 'BEGIN { v = int(h * 0.84 + 0.5); if (v < 16) v = 16; if (h > 4 && v > h - 4) v = h - 4; print v }')
+            logo_max_w=$(LC_ALL=C awk -v W="$W" -v h="$H" 'BEGIN {
+                a = int(W * 0.22 + 0.5); b = int(h * 2.2 + 0.5)
+                v = (a < b ? a : b); print (v < 16 ? 16 : v)
+            }')
+
+            if [ "$has_logo" != "1" ] || [ "$logo_max_w" -le "$prev_logo_w" ]; then
+                break
+            fi
+            prev_logo_w="$logo_max_w"
+        done
+
+        if [ "$has_logo" = "1" ]; then
+            max_text_x=$(( W - margin_x - logo_max_w - logo_gap ))
+        else
+            max_text_x=$(( W - margin_x ))
+        fi
+        max_text_x=$(( (max_text_x / 2) * 2 ))
+        if (( max_text_x < margin_x + 32 )); then
+            max_text_x=$(( (W / 2) * 2 ))
+        fi
+        if (( max_text_x > W )); then
+            max_text_x="$W"
+        fi
     fi
 
-    # 6. 在隔离沙盒 temp_dir 内执行 FFmpeg 渲染（全相对 ASCII 文件名 + -nostdin + </dev/null）
+    # 4. 在隔离沙盒 temp_dir 内执行 FFmpeg 渲染（全相对 ASCII 文件名 + -nostdin + </dev/null）
     local render_rc=0
     if [ "$engine" = "libass" ]; then
         # 若用户显式设置了 SEEDER_FONT_PATH 且有效，注入 fontsdir 优先使用该字体
@@ -5519,7 +5802,7 @@ render_header_strip() {
                     -frames:v 1 -update 1 "header_out.png" </dev/null) || render_rc=$?
         fi
     else
-        # Level 2 drawtext 回退（严禁 DroidSansFallbackFull；先在 max_text_x 宽白底绘制再 pad 至 W 物理零重叠）
+        # Level 2 drawtext 回退（严禁 DroidSansFallbackFull；先在 max_text_x 宽白底绘制并按 (h-text_h)/2 精确居中，再 pad 至 W 物理零重叠）
         local dt_font_opt="" line_sp=4 w_line="" w_lbl="" w_val=""
         if [ -n "$dt_font" ] && ! is_blacklisted_font_path "$dt_font"; then
             if cp -- "$(safe_path "$dt_font")" "$hdr_dir/header_font.ttf" 2>/dev/null && [ -s "$hdr_dir/header_font.ttf" ]; then
@@ -5540,20 +5823,29 @@ render_header_strip() {
             printf '%s%s\n' "$w_lbl" "$w_val" >> "$hdr_dir/header.txt"
         done <<< "$wrapped_block"
 
-        line_sp=$(LC_ALL=C awk -v f="$font_px" 'BEGIN { v = int(f * 0.22 + 0.5); print (v < 2 ? 2 : v) }')
+        line_sp=$(LC_ALL=C awk -v f="$font_px" -v lh="$line_h" -v H="$H" -v L="$line_count" 'BEGIN {
+            diff = lh - f
+            v = int(diff * 0.60 + 0.5)
+            gaps = (L > 1 ? L - 1 : 1)
+            cap = int((H - 4 - L * f * 1.15) / gaps)
+            if (v > cap) v = cap
+            min_sp = (H <= 64 && L >= 5 ? 0 : 1)
+            if (v < min_sp) v = min_sp
+            print v
+        }')
 
         if [ "$has_logo" = "1" ]; then
             (CDPATH='' cd -- "$hdr_dir" && \
                 ffmpeg -nostdin -loglevel error -y \
                     -f lavfi -i "color=c=white:s=${max_text_x}x${H}:d=1" \
                     -i "logo_in.png" \
-                    -filter_complex "[0:v]format=rgb24,drawtext=${dt_font_opt}textfile='header.txt':expansion=none:fontcolor=0x1A1A1A:fontsize=${font_px}:line_spacing=${line_sp}:x=${margin_x}:y=${pad_y},pad=${W}:${H}:0:0:color=white[bg];[1:v]scale=w=${logo_max_w}:h=${logo_max_h}:force_original_aspect_ratio=decrease:flags=lanczos[lg];[bg][lg]overlay=x=W-w-${margin_x}:y=(H-h)/2:format=auto" \
+                    -filter_complex "[0:v]format=rgb24,drawtext=${dt_font_opt}textfile='header.txt':expansion=none:fontcolor=0x1A1A1A:fontsize=${font_px}:line_spacing=${line_sp}:x=${margin_x}:y=(h-text_h)/2,pad=${W}:${H}:0:0:color=white[bg];[1:v]scale=w=${logo_max_w}:h=${logo_max_h}:force_original_aspect_ratio=decrease:flags=lanczos[lg];[bg][lg]overlay=x=W-w-${margin_x}:y=(H-h)/2:format=auto" \
                     -frames:v 1 -update 1 "header_out.png" </dev/null) || render_rc=$?
         else
             (CDPATH='' cd -- "$hdr_dir" && \
                 ffmpeg -nostdin -loglevel error -y \
                     -f lavfi -i "color=c=white:s=${max_text_x}x${H}:d=1" \
-                    -vf "format=rgb24,drawtext=${dt_font_opt}textfile='header.txt':expansion=none:fontcolor=0x1A1A1A:fontsize=${font_px}:line_spacing=${line_sp}:x=${margin_x}:y=${pad_y},pad=${W}:${H}:0:0:color=white" \
+                    -vf "format=rgb24,drawtext=${dt_font_opt}textfile='header.txt':expansion=none:fontcolor=0x1A1A1A:fontsize=${font_px}:line_spacing=${line_sp}:x=${margin_x}:y=(h-text_h)/2,pad=${W}:${H}:0:0:color=white" \
                     -frames:v 1 -update 1 "header_out.png" </dev/null) || render_rc=$?
         fi
     fi
@@ -5639,7 +5931,7 @@ generate_single_video_thumbnail() {
     local ts_pos="${TIMESTAMP_POS:-bottom-center}" use_ts=0 ts_font="" ts_font_opt=""
     local ts_px=18 ts_margin=8 ts_margin_x=10 ts_box_pad=3 ts_xy=""
     local i=0 idx=0 offset="" ts_hms="" frame_name="" cell_vf=""
-    local grid_w=0 grid_h=0 grid_pad_vf=""
+    local grid_w=0 grid_h=0 header_h=0 grid_pad_vf=""
 
     safe_vid=$(safe_path "$video_file")
     probe_path=$(ffmpeg_safe_input_path "$video_file")
@@ -5801,7 +6093,8 @@ generate_single_video_thumbnail() {
         grid_w=$(( cols * (cell_w + border * 2) + (cols - 1) * gutter + outer * 2 ))
     fi
 
-    if ! render_header_strip "$grid_w" "$temp_dir/header.png" "video" || [ ! -s "$temp_dir/header.png" ]; then
+    header_h=$(compute_compact_header_height "$cell_h" 84) || header_h="$cell_h"
+    if ! render_header_strip "$grid_w" "$temp_dir/header.png" "video" "$header_h" || [ ! -s "$temp_dir/header.png" ]; then
         color_echo "31" "✗ 渲染顶部信息栏失败: $filename"
         rm -f -- "$output_path"
         remove_temp_path "$temp_dir"
@@ -5837,7 +6130,7 @@ generate_combined_thumbnails() {
     local temp_dir="" idx=0 video="" safe_vid="" probe_path="" abs_video="" video_name=""
     local duration="" duration_int="" mid_sec=0 frame_name=""
     local count=0 cols=1 rows=1 montage="" extract_w=480 extract_h=270
-    local tile_cell_w=320 tile_cell_h=180 montage_w=0
+    local tile_cell_w=320 tile_cell_h=180 montage_w=0 header_h=0
     local failed_count=0 total_bytes=0 fsize=0
     local dir_label="" total_size_human="" total_bytes_comma=""
     local -a successful_videos=()
@@ -5957,7 +6250,8 @@ generate_combined_thumbnails() {
         total_size_human=$(format_size_header_human "$total_bytes")
         total_bytes_comma=$(format_number_commas "$total_bytes")
 
-        if ! render_header_strip "$montage_w" "$temp_dir/header.png" "combined" \
+        header_h=$(compute_compact_header_height "$tile_cell_h" 108) || header_h="$tile_cell_h"
+        if ! render_header_strip "$montage_w" "$temp_dir/header.png" "combined" "$header_h" \
             "$dir_label" "$count" "$total_size_human" "$total_bytes_comma" || \
             [ ! -s "$temp_dir/header.png" ]; then
             color_echo "31" "✗ 渲染合并图信息栏失败"
@@ -6474,12 +6768,12 @@ generate_single_gif() {
         if [ "$fmt" = "gif" ]; then
             full_vf="${base_vf},split[s0][s1];[s0]palettegen=max_colors=${colors}:stats_mode=${stats_mode}:reserve_transparent=0[p];[s1][p]paletteuse=dither=${dither}${dither_extra}:diff_mode=rectangle"
             (CDPATH='' cd -- "$temp_dir" && \
-                ffmpeg -nostdin -loglevel error -y -ss "$start_sec" -i "$abs_video" -t "$clip_dur" \
+                ffmpeg -nostdin -loglevel error -y -ss "$start_sec" -t "$clip_dur" -i "$abs_video" \
                     -vf "$full_vf" -loop 0 -an -sn -dn "attempt.gif" </dev/null) || enc_rc=$?
         else
             full_vf="${base_vf},format=yuv420p"
             (CDPATH='' cd -- "$temp_dir" && \
-                ffmpeg -nostdin -loglevel error -y -ss "$start_sec" -i "$abs_video" -t "$clip_dur" \
+                ffmpeg -nostdin -loglevel error -y -ss "$start_sec" -t "$clip_dur" -i "$abs_video" \
                     -vf "$full_vf" -c:v libwebp_anim -lossless 0 -quality "$webp_q" -compression_level 4 -loop 0 -an -sn -dn "attempt.webp" </dev/null) || enc_rc=$?
         fi
 
@@ -6603,7 +6897,7 @@ generate_video_gif_grid() {
     local round=0 scale_factor="1.0" cur_fps=8 cur_tw=720 cur_mh=960
     local border=1 gutter=2 outer=4 cell_w=174 cell_h=98
     local cell_outer_w=176 cell_outer_h=100 grid_total_w=720 grid_total_h=416
-    local geom="" header_rendered_w=0 header_has_logo=0
+    local geom="" header_h=0 header_rendered_key="" header_has_logo=0
     local colors=128 stats_mode="diff" dither="bayer" dither_extra=":bayer_scale=3" webp_q=75
     local ts_px=12 ts_margin=5 ts_margin_x=6 ts_box_pad=2 ts_xy=""
     local fc="" x_off=0 y_off=0 layout_str="" inputs_str="" cell_chain="" composed_lbl=""
@@ -6760,7 +7054,7 @@ generate_video_gif_grid() {
 
     command -v gifsicle &>/dev/null && has_gifsicle=1
     best_size=0
-    header_rendered_w=0
+    header_rendered_key=""
     header_has_logo=0
 
     echo "正在制作 ${rows}×${cols} 动图拼图: $filename"
@@ -6870,15 +7164,18 @@ generate_video_gif_grid() {
             }')
         read -r cell_w cell_h border gutter outer cell_outer_w cell_outer_h grid_total_w grid_total_h <<< "$geom"
 
-        # 复用 REQ-04 render_header_strip 在精确偶数宽度 grid_total_w 上渲染 Header + Logo
-        if [ "$use_header" = "1" ] && [ "$header_rendered_w" != "$grid_total_w" ]; then
-            if ! render_header_strip "$grid_total_w" "$temp_dir/header.png" "video" || [ ! -s "$temp_dir/header.png" ]; then
-                color_echo "31" "✗ 渲染动图拼图顶部信息栏失败: $filename" >&2
-                remove_temp_path "$temp_dir"
-                return 1
+        # 复用 REQ-04 render_header_strip 在精确偶数尺寸 grid_total_w x header_h 上渲染方案 D 紧凑半帧高 Header + Logo
+        if [ "$use_header" = "1" ]; then
+            header_h=$(compute_compact_header_height "$cell_h" 84) || header_h="$cell_h"
+            if [ "$header_rendered_key" != "${grid_total_w}x${header_h}" ]; then
+                if ! render_header_strip "$grid_total_w" "$temp_dir/header.png" "video" "$header_h" || [ ! -s "$temp_dir/header.png" ]; then
+                    color_echo "31" "✗ 渲染动图拼图顶部信息栏失败: $filename" >&2
+                    remove_temp_path "$temp_dir"
+                    return 1
+                fi
+                header_rendered_key="${grid_total_w}x${header_h}"
+                header_has_logo="${RENDERED_HEADER_HAS_LOGO:-0}"
             fi
-            header_rendered_w="$grid_total_w"
-            header_has_logo="${RENDERED_HEADER_HAS_LOGO:-0}"
         fi
 
         # Round 0 GIF 调色板策略：有 Logo 时 192 色 full 兼顾色彩还原；无 Logo 时 128 色 diff + bayer_scale=3
@@ -8182,11 +8479,65 @@ verify_remote_checksum() {
     return 1
 }
 
+# 下载远程脚本（优先 GITHUB_RAW_URL；仅在未显式自定义 SEEDER_GITHUB_RAW_URL 且 SHORT_DOMAIN_URL 非空时回退短域名镜像）
+download_remote_script_with_fallback() {
+    local dest_file="$1"
+    local fallback_url="" safe_dest=""
+
+    [ -n "$dest_file" ] || return 1
+    safe_dest=$(safe_path "$dest_file")
+
+    if download_file "$GITHUB_RAW_URL" "$dest_file" && [ -s "$safe_dest" ]; then
+        return 0
+    fi
+    rm -f -- "$safe_dest"
+
+    if [ "${SEEDER_GITHUB_RAW_URL_CUSTOM:-0}" = "0" ] && [ -n "${SHORT_DOMAIN_URL:-}" ]; then
+        local clean_short="$SHORT_DOMAIN_URL"
+        while [ -n "$clean_short" ] && [[ "$clean_short" == */ ]]; do
+            clean_short="${clean_short%/}"
+        done
+        if [ -n "$clean_short" ]; then
+            fallback_url="${clean_short}/seeder_improved.sh"
+            color_echo "33" "⚠️ 主更新源下载失败，尝试回退至短域名镜像: $fallback_url"
+            if download_file "$fallback_url" "$dest_file" && [ -s "$safe_dest" ]; then
+                return 0
+            fi
+            rm -f -- "$safe_dest"
+        fi
+    fi
+
+    return 1
+}
+
 # 检查更新功能
 check_update() {
     clear_screen
     echo "====== 检查更新 ======"
     echo "当前版本: $SCRIPT_VERSION"
+
+    local installed_target="" local_version="$SCRIPT_VERSION"
+    if [ "$SEEDER_LAUNCH_MODE" = "ephemeral" ]; then
+        installed_target=$(resolve_installed_seeder_target "seeder" 2>/dev/null || true)
+        if [ -z "$installed_target" ]; then
+            detect_install_status "seeder"
+            color_echo "32" "✓ 当前正通过短域名在线临时运行最新版本（v$SCRIPT_VERSION），临时副本退出后将自动清理，不覆盖临时文件。"
+            if [ "$INSTALL_STATUS_USER_STATE" = "foreign" ]; then
+                color_echo "33" "⚠️ 检测到用户目录存在第三方同名文件（已安全忽略，不会覆盖）: $INSTALL_STATUS_USER_PATH"
+            elif [ "$INSTALL_STATUS_SYSTEM_STATE" = "foreign" ]; then
+                color_echo "33" "⚠️ 检测到系统目录存在第三方同名文件（已安全忽略，不会覆盖）: $INSTALL_STATUS_SYSTEM_PATH"
+            fi
+            echo "如需持久化到本机，请返回主菜单按 [5] 安装 seeder 命令（或启动时附加 --install）。"
+            show_separator
+            pause_and_continue
+            return 0
+        fi
+        local_version=$(extract_script_version "$installed_target" 2>/dev/null || true)
+        [ -n "$local_version" ] || local_version="$SCRIPT_VERSION"
+        echo "检测到本机已安装命令: $installed_target"
+        echo "本机已安装版本: $local_version"
+    fi
+
     echo "正在检查更新..."
 
     if ! command -v curl &>/dev/null && ! command -v wget &>/dev/null; then
@@ -8212,7 +8563,7 @@ check_update() {
     }
 
     echo "正在通过HTTPS下载远程脚本..."
-    if ! download_file "$GITHUB_RAW_URL" "$temp_file"; then
+    if ! download_remote_script_with_fallback "$temp_file"; then
         color_echo "31" "错误: 无法下载远程脚本文件"
         echo "请检查网络连接或稍后重试"
         remove_temp_path "$temp_file"
@@ -8264,26 +8615,29 @@ check_update() {
     fi
 
     local cmp status=0
-    cmp=$(compare_semver "$SCRIPT_VERSION" "$remote_version")
+    cmp=$(compare_semver "$local_version" "$remote_version")
 
     if [ "$cmp" = "0" ]; then
         color_echo "32" "✓ 当前已是最新版本"
-        echo "您的脚本版本 $SCRIPT_VERSION 是最新的"
+        echo "您的脚本版本 $local_version 是最新的"
         show_separator
         pause_and_continue
     elif [ "$cmp" = "-1" ]; then
         color_echo "33" "⚠️ 发现新版本可用"
-        echo "当前版本: $SCRIPT_VERSION"
+        echo "当前版本: $local_version"
         echo "最新版本: $remote_version"
+        if [ -n "$installed_target" ]; then
+            echo "更新目标: $installed_target"
+        fi
         echo ""
 
         if [ "${AUTO_YES:-0}" = "1" ]; then
             if [ "$update_verified" = "1" ]; then
                 echo "正在在线更新脚本..."
-                update_script "$temp_file" || status=$?
+                update_script "$temp_file" "$installed_target" || status=$?
             elif [ "$checksum_status" -eq 2 ]; then
                 color_echo "33" "⚠️ 未提供远程SHA-256，因指定 --yes 将在备份后继续更新..."
-                update_script "$temp_file" || status=$?
+                update_script "$temp_file" "$installed_target" || status=$?
             else
                 color_echo "31" "无法自动更新：远程脚本哈希校验失败"
                 status=1
@@ -8305,16 +8659,21 @@ check_update() {
                     1)
                         if [ "$update_verified" = "1" ]; then
                             echo "正在在线更新脚本..."
-                            update_script "$temp_file" || status=$?
+                            update_script "$temp_file" "$installed_target" || status=$?
                         elif [ "$checksum_status" -eq 2 ]; then
                             color_echo "33" "远程脚本未提供可验证的SHA-256。"
-                            local unsafe_update="" parsed_unsafe=""
-                            if ! IFS= read -rp "仍要在备份后覆盖当前脚本吗？(y/n): " unsafe_update; then
+                            local unsafe_update="" parsed_unsafe="" confirm_prompt=""
+                            if [ -n "$installed_target" ]; then
+                                confirm_prompt="仍要在备份后覆盖已安装脚本 (${installed_target}) 吗？(y/n): "
+                            else
+                                confirm_prompt="仍要在备份后覆盖当前脚本吗？(y/n): "
+                            fi
+                            if ! IFS= read -rp "$confirm_prompt" unsafe_update; then
                                 printf '\n'
                                 echo "已取消更新"
                                 status=1
                             elif parsed_unsafe=$(parse_yes_no "$unsafe_update") && [ "$parsed_unsafe" = "y" ]; then
-                                update_script "$temp_file" || status=$?
+                                update_script "$temp_file" "$installed_target" || status=$?
                             else
                                 echo "已取消更新"
                                 pause_and_continue
@@ -8356,7 +8715,7 @@ check_update() {
         fi
     else
         color_echo "33" "⚠️ 远程版本早于当前版本，不执行降级"
-        echo "当前版本: $SCRIPT_VERSION"
+        echo "当前版本: $local_version"
         echo "远程版本: $remote_version"
         show_separator
         pause_and_continue
@@ -8369,14 +8728,43 @@ check_update() {
 # 自动更新脚本（前置权限检查、解析符号链接真实目标、保留权限、同目录原子 mv 替换并保留命令启动方式）
 update_script() {
     local temp_file="$1"
+    local explicit_target="${2:-}"
     local script_path="" script_dir="" script_name="" ts="" backup_path="" staged_file="" orig_mode=""
-    local restart_cmd="" resolved_invoked=""
+    local restart_cmd="" resolved_invoked="" safe_explicit="" updated_ver=""
 
-    if ! script_path=$(resolve_script_path) || [ ! -f "$script_path" ]; then
-        color_echo "31" "✗ 无法定位当前脚本文件: ${script_path:-$0}"
-        show_separator
-        pause_and_continue
-        return 1
+    if [ -n "$explicit_target" ]; then
+        safe_explicit=$(safe_path "$explicit_target")
+        if [ ! -e "$safe_explicit" ] && [ ! -L "$safe_explicit" ]; then
+            color_echo "31" "✗ 无法定位目标脚本文件: $explicit_target"
+            show_separator
+            pause_and_continue
+            return 1
+        fi
+        if ! is_seeder_script_file "$safe_explicit"; then
+            color_echo "31" "✗ 目标文件不属于 Seeder Improved，拒绝覆盖保护第三方程序: $explicit_target"
+            show_separator
+            pause_and_continue
+            return 1
+        fi
+        if ! script_path=$(resolve_script_path "$explicit_target") || [ ! -f "$script_path" ]; then
+            color_echo "31" "✗ 无法定位目标脚本文件: ${script_path:-$explicit_target}"
+            show_separator
+            pause_and_continue
+            return 1
+        fi
+    else
+        if [ "$SEEDER_LAUNCH_MODE" = "ephemeral" ]; then
+            color_echo "31" "✗ 在线临时启动模式下禁止覆盖临时脚本，请先安装 seeder 命令或显式指定已安装目标路径"
+            show_separator
+            pause_and_continue
+            return 1
+        fi
+        if ! script_path=$(resolve_script_path) || [ ! -f "$script_path" ]; then
+            color_echo "31" "✗ 无法定位当前脚本文件: ${script_path:-$0}"
+            show_separator
+            pause_and_continue
+            return 1
+        fi
     fi
     script_dir=$(dirname -- "$script_path")
     script_name=$(basename -- "$script_path")
@@ -8386,6 +8774,8 @@ update_script() {
         color_echo "31" "✗ 脚本更新失败：目标脚本不可写: $script_path"
         if [ "$SEEDER_LAUNCH_MODE" = "command" ] && [ -n "${SEEDER_INVOKED_CMD:-}" ]; then
             echo "如为系统级只读安装，请审阅后使用具备写权限的账号执行: sudo ${SEEDER_INVOKED_CMD} --update"
+        elif [ -n "$explicit_target" ]; then
+            echo "如为系统级只读安装，请审阅后使用具备写权限的账号执行: sudo \"${explicit_target}\" --update"
         else
             echo "请检查文件权限或手动下载更新"
         fi
@@ -8397,6 +8787,8 @@ update_script() {
         color_echo "31" "✗ 脚本更新失败：目标脚本所在目录不可写: $script_dir"
         if [ "$SEEDER_LAUNCH_MODE" = "command" ] && [ -n "${SEEDER_INVOKED_CMD:-}" ]; then
             echo "如为系统级只读安装，请审阅后使用具备写权限的账号执行: sudo ${SEEDER_INVOKED_CMD} --update"
+        elif [ -n "$explicit_target" ]; then
+            echo "如为系统级只读安装，请审阅后使用具备写权限的账号执行: sudo \"${explicit_target}\" --update"
         else
             echo "请检查目录权限或手动下载更新"
         fi
@@ -8459,9 +8851,22 @@ update_script() {
     if mv -f -- "$staged_file" "$script_path" 2>/dev/null; then
         remove_temp_path "$staged_file"
 
+        updated_ver=$(extract_script_version "$script_path" 2>/dev/null || true)
         color_echo "32" "✓ 脚本更新成功！"
-        echo "新版本已安装到: $script_path"
+        echo "新版本已安装到: $script_path${updated_ver:+ (v$updated_ver)}"
         echo ""
+
+        if [ "$SEEDER_LAUNCH_MODE" = "ephemeral" ] || [ -n "$explicit_target" ]; then
+            echo "已定向更新本机目标脚本，当前临时会话不重启至临时副本；退出后可直接运行已更新的命令"
+            echo "如需恢复旧版本，请使用备份文件: $backup_path"
+            if [ "${UPDATE_ONLY:-0}" = "1" ] || [ "${AUTO_YES:-0}" = "1" ]; then
+                return 0
+            fi
+            show_separator
+            pause_and_continue
+            return 0
+        fi
+
         echo "请重新运行脚本以使用新版本"
         echo "如需恢复旧版本，请使用备份文件: $backup_path"
 
@@ -8663,6 +9068,29 @@ detect_install_status() {
     return 0
 }
 
+# 解析本机首个已安装的真实 Seeder Improved 命令路径（优先用户级，其次系统级；严格忽略第三方同名 foreign）
+resolve_installed_seeder_target() {
+    local cmd_name="${1:-seeder}"
+
+    detect_install_status "$cmd_name" || return 1
+
+    if [ "$INSTALL_STATUS_USER_STATE" = "copy" ] || [ "$INSTALL_STATUS_USER_STATE" = "symlink" ]; then
+        if [ -n "$INSTALL_STATUS_USER_PATH" ]; then
+            printf '%s\n' "$INSTALL_STATUS_USER_PATH"
+            return 0
+        fi
+    fi
+
+    if [ "$INSTALL_STATUS_SYSTEM_STATE" = "copy" ] || [ "$INSTALL_STATUS_SYSTEM_STATE" = "symlink" ]; then
+        if [ -n "$INSTALL_STATUS_SYSTEM_PATH" ]; then
+            printf '%s\n' "$INSTALL_STATUS_SYSTEM_PATH"
+            return 0
+        fi
+    fi
+
+    return 1
+}
+
 # 检测安装目录是否位于 PATH 中，未包含时按当前 Shell 输出手动配置指引（严禁修改用户 rc 文件）
 print_path_setup_hint() {
     local install_dir="$1"
@@ -8741,6 +9169,12 @@ install_command() {
             ;;
     esac
 
+    if [ "$SEEDER_LAUNCH_MODE" = "ephemeral" ] && [ "$mode" = "symlink" ]; then
+        color_echo "31" "错误: 当前处于在线临时启动模式，临时脚本将在退出后自动清理，禁止使用 symlink 软链模式（避免产生悬空断链）" >&2
+        echo "请改用 copy 复制模式安装（例如: --install --install-mode copy，或在安装菜单选择复制模式）" >&2
+        return 1
+    fi
+
     resolve_install_target_path "$scope" "$custom_dir" "$cmd_name" || return 1
     install_dir="$RESOLVED_INSTALL_DIR"
     target_path="$RESOLVED_INSTALL_PATH"
@@ -8754,11 +9188,21 @@ install_command() {
         return 1
     fi
 
-    manual_cmd="sudo bash \"$src_script\" --install"
-    [ "$scope" = "system" ] && manual_cmd="$manual_cmd --system"
-    [ -n "$custom_dir" ] && manual_cmd="$manual_cmd --install-dir \"$install_dir\""
-    [ "$mode" != "copy" ] && manual_cmd="$manual_cmd --install-mode $mode"
-    [ "$cmd_name" != "seeder" ] && manual_cmd="$manual_cmd --install-name $cmd_name"
+    if [ "$SEEDER_LAUNCH_MODE" = "ephemeral" ]; then
+        local origin_url="${SEEDER_LAUNCH_ORIGIN:-${SHORT_DOMAIN_URL:-https://si.j8.pics}}"
+        origin_url="${origin_url%/}"
+        manual_cmd="sudo bash -c 'bash <(curl -sL ${origin_url}) --install"
+        [ "$scope" = "system" ] && manual_cmd="$manual_cmd --system"
+        [ -n "$custom_dir" ] && manual_cmd="$manual_cmd --install-dir \"$install_dir\""
+        [ "$cmd_name" != "seeder" ] && manual_cmd="$manual_cmd --install-name $cmd_name"
+        manual_cmd="${manual_cmd}'"
+    else
+        manual_cmd="sudo bash \"$src_script\" --install"
+        [ "$scope" = "system" ] && manual_cmd="$manual_cmd --system"
+        [ -n "$custom_dir" ] && manual_cmd="$manual_cmd --install-dir \"$install_dir\""
+        [ "$mode" != "copy" ] && manual_cmd="$manual_cmd --install-mode $mode"
+        [ "$cmd_name" != "seeder" ] && manual_cmd="$manual_cmd --install-name $cmd_name"
+    fi
 
     safe_dir=$(safe_path "$install_dir")
     if [ -e "$safe_dir" ] && [ ! -d "$safe_dir" ]; then
@@ -8857,6 +9301,9 @@ install_command() {
     else
         echo "安装模式: 复制模式（0755，独立副本，原下载脚本移动或删除不影响运行）"
     fi
+    if [ "$SEEDER_LAUNCH_MODE" = "ephemeral" ]; then
+        color_echo "32" "✓ 退出当前会话后，可在任意目录直接输入 \"${cmd_name}\" 启动"
+    fi
     echo "脚本版本: v$SCRIPT_VERSION"
     cfg_dir=$(config_dir_path 2>/dev/null || printf '未定义')
     cache_dir=$(cache_dir_path 2>/dev/null || printf '未定义')
@@ -8902,10 +9349,20 @@ uninstall_command() {
         fi
         if [ ! -w "$install_dir" ]; then
             color_echo "31" "错误: 对目录无写权限，无法卸载: $target_path" >&2
-            manual_cmd="sudo bash \"$SCRIPT_REAL_PATH\" --uninstall"
-            [ "$scope" = "system" ] && manual_cmd="$manual_cmd --system"
-            [ -n "$custom_dir" ] && manual_cmd="$manual_cmd --install-dir \"$install_dir\""
-            [ "$cmd_name" != "seeder" ] && manual_cmd="$manual_cmd --install-name $cmd_name"
+            if [ "$SEEDER_LAUNCH_MODE" = "ephemeral" ]; then
+                local origin_url="${SEEDER_LAUNCH_ORIGIN:-${SHORT_DOMAIN_URL:-https://si.j8.pics}}"
+                origin_url="${origin_url%/}"
+                manual_cmd="sudo bash -c 'bash <(curl -sL ${origin_url}) --uninstall"
+                [ "$scope" = "system" ] && manual_cmd="$manual_cmd --system"
+                [ -n "$custom_dir" ] && manual_cmd="$manual_cmd --install-dir \"$install_dir\""
+                [ "$cmd_name" != "seeder" ] && manual_cmd="$manual_cmd --install-name $cmd_name"
+                manual_cmd="${manual_cmd}'"
+            else
+                manual_cmd="sudo bash \"$SCRIPT_REAL_PATH\" --uninstall"
+                [ "$scope" = "system" ] && manual_cmd="$manual_cmd --system"
+                [ -n "$custom_dir" ] && manual_cmd="$manual_cmd --install-dir \"$install_dir\""
+                [ "$cmd_name" != "seeder" ] && manual_cmd="$manual_cmd --install-name $cmd_name"
+            fi
             echo "脚本不会自动调用 sudo；请审阅后手动执行:" >&2
             echo "  $manual_cmd" >&2
             return 1
@@ -8961,25 +9418,34 @@ uninstall_command() {
     return 0
 }
 
-# 交互式安装/卸载管理子菜单（设置菜单第 6 项）
+# 交互式安装/卸载管理子菜单（主菜单第 5 项 / 设置菜单第 6 项）
 manage_command_install_menu() {
-    local choice=""
+    local choice="" launch_badge=""
     while true; do
         clear_screen
         detect_install_status "seeder"
+        launch_badge=$(format_launch_mode_badge)
         echo "====== 全局命令安装/卸载管理 (seeder) ======"
-        echo "当前启动模式: $([ "$SEEDER_LAUNCH_MODE" = "command" ] && printf '命令启动 (%s)' "${SEEDER_INVOKED_CMD:-seeder}" || printf '脚本直启')"
+        echo "当前启动模式: $launch_badge"
         echo "当前真实脚本: $SCRIPT_REAL_PATH"
         echo "命令安装状态: $INSTALL_STATUS_SUMMARY"
         echo "PATH 探测结果: $([ -n "$INSTALL_STATUS_CMD_PATH" ] && printf '%s' "$INSTALL_STATUS_CMD_PATH" || printf '未在 PATH 中找到 seeder')"
         show_separator
-        echo "1. 用户级安装（复制模式，默认推荐：~/.local/bin/seeder）"
-        echo "2. 用户级安装（软链模式，适合仓库开发：~/.local/bin/seeder）"
-        echo "3. 系统级安装（复制模式：/usr/local/bin/seeder，需写权限）"
-        echo "4. 系统级安装（软链模式：/usr/local/bin/seeder，需写权限）"
+        if [ "$SEEDER_LAUNCH_MODE" = "ephemeral" ]; then
+            color_echo "33" "提示: 当前为在线临时启动，临时文件退出即毁，仅支持复制模式（选项 1/3），软链模式已禁用"
+            echo "1. 用户级安装（复制模式，默认推荐：~/.local/bin/seeder）"
+            echo "2. 用户级安装（软链模式）[临时启动已禁用]"
+            echo "3. 系统级安装（复制模式：/usr/local/bin/seeder，需写权限）"
+            echo "4. 系统级安装（软链模式）[临时启动已禁用]"
+        else
+            echo "1. 用户级安装（复制模式，默认推荐：~/.local/bin/seeder）"
+            echo "2. 用户级安装（软链模式，适合仓库开发：~/.local/bin/seeder）"
+            echo "3. 系统级安装（复制模式：/usr/local/bin/seeder，需写权限）"
+            echo "4. 系统级安装（软链模式：/usr/local/bin/seeder，需写权限）"
+        fi
         echo "5. 卸载用户级 seeder 命令（保留配置与 Logo）"
         echo "6. 卸载系统级 seeder 命令（保留配置与 Logo）"
-        echo "0. 返回设置菜单"
+        echo "0. 返回上级菜单"
         show_separator
         if ! IFS= read -rp "请选择操作: " choice; then
             printf '\n'
@@ -9026,18 +9492,16 @@ show_version_info() {
     cfg_dir=$(config_dir_path 2>/dev/null || printf '未定义')
     cache_dir=$(cache_dir_path 2>/dev/null || printf '未定义')
     cmd_path=$(command -v seeder 2>/dev/null || true)
-
-    if [ "$SEEDER_LAUNCH_MODE" = "command" ]; then
-        launch_desc="命令启动 (${SEEDER_INVOKED_CMD:-seeder})"
-    else
-        launch_desc="脚本直启"
-    fi
+    launch_desc=$(format_launch_mode_badge)
 
     clear_screen
     echo "====== 版本信息 ======"
     echo "脚本名称: Seeder Improved"
     echo "当前版本: $SCRIPT_VERSION"
     echo "启动模式: $launch_desc"
+    if [ "$SEEDER_LAUNCH_MODE" = "ephemeral" ] && [ -n "${SEEDER_LAUNCH_ORIGIN:-}" ]; then
+        echo "启动来源: $SEEDER_LAUNCH_ORIGIN"
+    fi
     echo "真实路径: $resolved_path"
     echo "脚本目录: $SCRIPT_REAL_DIR"
     echo "命令状态: $([ -n "$cmd_path" ] && printf 'seeder 已注册 (%s)' "$cmd_path" || printf '未在 PATH 中检测到 seeder')"
@@ -9231,16 +9695,14 @@ parse_arguments() {
                 ;;
             --header-note)
                 if [ $# -lt 2 ] || [ -z "$2" ]; then
-                    echo "错误: $1 缺少或为空的自定义文字参数" >&2
+                    echo "错误: $1 缺少或为空的参数" >&2
                     return 1
                 fi
                 if [[ "$2" == *$'\n'* ]] || [[ "$2" == *$'\r'* ]]; then
                     echo "错误: $1 不能包含换行符" >&2
                     return 1
                 fi
-                CLI_HEADER_NOTE="$2"
-                CLI_HEADER_NOTE_SET="1"
-                HEADER_CUSTOM_TEXT="$2"
+                color_echo "33" "⚠️ --header-note 已弃用，顶部信息栏不再渲染备注行，已忽略" >&2
                 shift 2
                 ;;
             --no-header)
@@ -9602,9 +10064,15 @@ resolve_effective_paths() {
 
 # 显示帮助信息
 show_help() {
-    local cmd_display="$0"
+    local cmd_display="$0" origin_host=""
     if [ "$SEEDER_LAUNCH_MODE" = "command" ] && [ -n "${SEEDER_INVOKED_CMD:-}" ]; then
         cmd_display="$SEEDER_INVOKED_CMD"
+    elif [ "$SEEDER_LAUNCH_MODE" = "ephemeral" ]; then
+        origin_host="${SEEDER_LAUNCH_ORIGIN:-${SHORT_DOMAIN_URL:-https://si.j8.pics}}"
+        origin_host="${origin_host#https://}"
+        origin_host="${origin_host#http://}"
+        origin_host="${origin_host%%/*}"
+        cmd_display="bash <(curl -sL ${origin_host:-si.j8.pics})"
     fi
 
     echo "====== Seeder Improved v$SCRIPT_VERSION - 帮助信息 ======"
@@ -9633,15 +10101,15 @@ show_help() {
     echo "  --exclude-thumbs                制种时排除缩略图目录（非交互指定）"
     echo "  --thumb-mode MODE               非交互指定缩略图模式（combined|detailed|both 或 1|2|3）"
     echo ""
-    echo "拼图样式与 Logo 选项 (PotPlayer 风格 Header):"
+    echo "拼图样式与 Logo 选项 (顶部信息栏采用紧凑半帧高 0.50×，带可读最小高度下限):"
     echo "  --logo PATH                     指定拼图右侧 Logo 路径（支持 PNG/WebP/JPG/SVG；传 builtin 强制内置 SVG；传 none 禁用）"
     echo "                                  默认自带内置矢量 Logo (SVG)，仅在临时沙盒渲染，不在用户系统写入任何 Logo 文件；"
     echo "                                  若自行放置 \${XDG_CONFIG_HOME:-\$HOME/.config}/seeder_improved/logo.png 则优先采用"
     echo "  --no-logo                       本次运行禁用拼图右侧 Logo（含内置矢量 Logo 与自定义 Logo）"
-    echo "  --header-note TEXT              在顶部留白信息栏追加一行自定义文字（不可含换行符）"
+    echo "  --header-note TEXT              [已弃用] 向后兼容保留并忽略，顶部信息栏不再渲染备注行（单视频显示文件名/大小/分辨率/时长，合并图显示目录/视频数/总大小）"
     echo "  --no-header                     禁用拼图顶部留白信息栏（仅输出纯网格）"
     echo "  --timestamp-pos POS             设置单格时间戳位置（bottom-center|bottom-right|off，默认 bottom-center）"
-    echo "  --thumb-width PX                设置静态 4×4 详图目标画布宽度（960-4096 偶数，默认 2048）"
+    echo "  --thumb-width PX                设置静态 4×4 详图目标画布宽度（960-4096 偶数，默认 2048；实际画布宽度按单格偶数像素向下对齐至不超过该值，如默认 2048px 对应 2042px）"
     echo ""
     echo "动图制作选项 (单段精彩动图与 4×4 动图拼图):"
     echo "  --gif-video PATH                指定单段或单视频动图拼图的目标视频文件"
