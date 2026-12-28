@@ -16,8 +16,15 @@ REPO_URL = "https://github.com/Lord2333/seeder_improved"
 pattern = "si.j8.pics"
 custom_domain = true
 
+[observability]
+enabled = true
+
+[observability.traces]
+enabled = true
+
 [[d1_databases]]
 binding = "DB"
-database_name = "seeder-improved-stats"
-database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+database_name = "hits"
+database_id = "3d78220a-0281-4b77-9495-693ffd32e2fd"
+migrations_table = "seeder_improved_migrations"
 migrations_dir = "migrations"
