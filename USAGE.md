@@ -214,7 +214,7 @@ seeder
 - **顶部上下文状态栏（3 行高密度摘要）**：
   - 标题栏：`Seeder Improved v1.0.11  [<启动模式>]`（`命令模式: seeder` / `脚本直启` / `在线临时启动: si.j8.pics`）
   - `目标: <路径> [<目录|单文件>]`：超过 40 字符自动头部省略（`...`）；在根目录 `/` 启动时显示黄色警示并引导按 `[1]` 切换；在 `$HOME` 启动不做全盘递归扫描，秒级渲染。
-  - `配置: <种子跟随目录|种子固定目录> | Tracker: <已设|未设>(<PT|BT>)`：明确区分 **`PT`**（私人种子）与 **`BT`**（公开种子），并移除了冗余的进度状态字样。
+  - `配置: <种子跟随目录|种子固定目录> | Tracker: <自动|已设|未设>(<PT|BT>)`：明确区分 **`PT`**（私人种子）与 **`BT`**（公开种子）；BT 开启自动公开 Tracker 时显示 `自动(BT)`，并移除了冗余的进度状态字样。
   - `环境: 依赖 [<已就绪|缺核X|缺选Y|缺核X/选Y>] | 命令 [<已安装|冲突|未安装>]`：实时反映依赖与 `seeder` 命令安装状态。
 - **双列三区全直达功能列表（`0-14`，右列编号 `.` 严格对齐第 31 列）**：
   - **核心创作与发种**
@@ -225,7 +225,7 @@ seeder
     - `5. 获取 MediaInfo`（目录模式自动跳过缩略图目录扫描最大体积视频，单文件模式直接输出该视频）
     - `6. 打包上传文件`（上传 `thumbs` 文件夹含自动压缩分卷及 `gif/` 确认，或上传 `.torrent` 种子文件；菜单循环返回直至选 `0`）
   - **参数与样式配置**
-    - `7. 种子与输出参数`（集中配置 Tracker 地址［支持输入 `none`/`clear` 清空］、分片大小指数留空/`auto` 或 `14–30`、`PT (私人种子) / BT (公开种子)` 及制种/作图实时进度条开关）
+    - `7. 种子与输出参数`（按顺序配置：①先询问是否为 `BT (公开种子)` / `PT (私人种子)`；②若选 BT 则询问是否在制种时自动获取最新 1 条最佳公开 Tracker——选是则立即联网预览并持久化 `AUTO_PUBLIC_TRACKER=1`（保留原 `TRACKER_URL` 不被覆盖且跳过手动输入，后续制种自动拉取最新一条无需再次询问），选否或选 PT 则重置 `AUTO_PUBLIC_TRACKER=0` 并提示手动配置 Tracker 地址［支持输入 `none`/`clear` 清空］；③分片大小指数留空/`auto` 或 `14–30`；④制种/作图实时进度条开关）
     - `8. 拼图与 Logo 样式`（共 3 项：`1.` Logo 路径——留空恢复默认内置 SVG / `builtin` 强制内置 / `none` 永久关闭；`2.` 单格时间戳位置 `bottom-center`/`bottom-right`/`off`；`3.` 静态 4×4 目标画布宽度 `960–4096` 偶数默认 `2048`）
     - `9. 动图默认参数`（默认格式 `gif`/`webp`、体积上限 MB、动图拼图网格 `RxC`、每格时长 `0.5–5.0s`，支持一键恢复出厂默认）
     - `10. 查看 / 重置配置`（二级子菜单：`1. 查看当前完整配置`、`2. 重置配置并清除磁盘缓存`、`0. 返回主菜单`）
@@ -393,21 +393,22 @@ seeder
 
 `v1.0.11` 起，仅在 **BT 公开种子（`IS_PRIVATE="0"`，如传入 `-P`/`--public` 或在主菜单 `[7]` 设为 BT）** 制种且本地前置校验（源路径可读性、分片指数、`mktorrent` 与输出目录可写性）全部通过后，启用自动最佳公开 Tracker 获取与制种后磁力链接自动显示；**PT 私人种子（`IS_PRIVATE="1"`，默认）绝不询问/拉取公开 Tracker，也绝不显示磁力链接**。
 
-- **交互式 S9 / S10 流程与非交互规则**：
-  - **S9（未配置 Tracker）**：交互询问是否自动获取 1 条最佳公开 Tracker（`Y/n`，默认 `y`）；选 `y` 自动拉取并仅作用于本次制种，选 `n` 或遇 EOF（如 `</dev/null`）生成无 Tracker（纯 DHT）公开种子，输入非法则报错取消并返回 `1`。
-  - **S10（已配置或缓存 Tracker）**：
-    - **S10a（疑似包含私有 PT Passkey）**：当缓存/配置的 `TRACKER_URL` 命中 `passkey=`、`authkey=`、`torrent_pass=`、`secret=`、`announce_key=` 或 `/passkey/`（不区分大小写）时，输出黄色安全警告并默认引导（`Y/n`，默认 `y`）忽略上述地址临时获取公开 Tracker；若选择 `n`、输入非法或遇 EOF，**严格失败关闭（返回 `1`）**，绝不将疑似私有 Passkey 写入公开种子与磁力链接。
+- **交互式 `[7]` 持久化自动获取、S9 / S10 流程与非交互规则**：
+  - **持久化自动获取（`AUTO_PUBLIC_TRACKER=1`）**：在主菜单 `[7] 种子与输出参数` 中先选 `BT (公开种子)`，随后可选择开启「制种时自动获取最新一条最佳公开 Tracker」——脚本立即联网预览当前第 1 条（离线时仅黄色提示非致命）并持久化 `AUTO_PUBLIC_TRACKER=1`、保留原 `TRACKER_URL` 且跳过手动输入；后续 BT 制种直接自动拉取最新 1 条最佳公开 Tracker，**无需再次交互询问**（主菜单状态栏显示 `Tracker: 自动(BT)`）。若 CLI 显式指定 `-a/--announce` 或切换为 PT（`-p` / 菜单 `[7]` 切回 PT），持久化的 `AUTO_PUBLIC_TRACKER=1` 会被安全忽略（切回 PT 时自动重置为 `0`）。
+  - **S9（未开启 `AUTO_PUBLIC_TRACKER` 且未配置 Tracker）**：交互询问是否自动获取 1 条最佳公开 Tracker（`Y/n`，默认 `y`）；选 `y` 自动拉取并仅作用于本次制种，选 `n` 或遇 EOF（如 `</dev/null`）生成无 Tracker（纯 DHT）公开种子，输入非法则报错取消并返回 `1`。
+  - **S10（未开启 `AUTO_PUBLIC_TRACKER` 且已配置或缓存 Tracker）**：
+    - **S10a（疑似包含私有 PT Passkey）**：当缓存/配置的 `TRACKER_URL` 命中 `passkey=`、`authkey=`、`torrent_pass=`、`secret=`、`announce_key=`、`credential=` 或 `/passkey/`（不区分大小写）时，输出黄色安全警告并默认引导（`Y/n`，默认 `y`）忽略上述地址临时获取公开 Tracker；若选择 `n`、输入非法或遇 EOF，**严格失败关闭（返回 `1`）**，绝不将疑似私有 Passkey 写入公开种子与磁力链接。
     - **S10b（普通未命中私有特征的已配置 Tracker）**：询问是否临时替换为自动获取的公开 Tracker（`y/N`，默认 `n`）；回车/`n`/EOF 沿用已配置地址，选 `y` 临时替换，非法输入取消返回 `1`。
-  - **CLI 与非交互（`-y` / `--yes`）**：传 `--auto-public-tracker` 自动获取公开 Tracker（忽略缓存；与 PT 默认/`-p` 及显式 `-a/--announce` 均前置报错互斥）；仅传 `-P -y`（未传 `--auto-public-tracker` 与 `-a`）时不发起意外外网请求——未设 Tracker 时生成纯 DHT 公开种子，若缓存命中疑似私有 PT Passkey 则**严格失败关闭（返回 `1`）**。
+  - **CLI 与非交互（`-y` / `--yes`）**：传 `--auto-public-tracker` 自动获取公开 Tracker（忽略缓存；与 PT 默认/`-p` 及显式 `-a/--announce` 均前置报错互斥）；显式传入 `-a/--announce` 优先于持久化的 `AUTO_PUBLIC_TRACKER=1`；仅传 `-P -y`（未传 `--auto-public-tracker` 与 `-a`）时，若缓存中 `AUTO_PUBLIC_TRACKER=0` 则不发起意外外网请求（未设 Tracker 生成纯 DHT，缓存命中疑似私有 PT Passkey 则**严格失败关闭返回 `1`**），若缓存已持久化 `AUTO_PUBLIC_TRACKER=1` 则直接拉取最新公开 Tracker。
 - **PT Passkey 隔离与配置缓存零污染**：
-  - 自动获取的公开 Tracker 仅保存在局部变量 `effective_tracker` 中并通过参数透传给 `build_mktorrent_args`，**绝不修改全局 `TRACKER_URL`，也不污染 `$XDG_CACHE_HOME/seeder_improved/config.conf`**（原有 PT 私有 Tracker 配置完整保留）。
+  - 自动获取的公开 Tracker URL 仅保存在局部变量 `effective_tracker` 中并通过参数透传给 `build_mktorrent_args`，**绝不修改全局 `TRACKER_URL`，也不向 `$XDG_CACHE_HOME/seeder_improved/config.conf` 覆写公开 Tracker 地址**（仅当用户在 `[7]` 主动开启自动获取时才保存布尔开关 `AUTO_PUBLIC_TRACKER=1`，原有 PT 私有 `TRACKER_URL` 配置完整保留）。
   - 生成无 Tracker（纯 DHT）公开种子时显式传空串并彻底省略 `mktorrent` 的 `-a` 参数（绝不回退读取全局 `TRACKER_URL`，也绝不传入畸形的 `-a ""`）。
 - **单条严格过滤与 jsDelivr 镜像回退**：
   - 默认通过强制 HTTPS TLS 1.2+（连接超时 8s、总超时 15s，`curl` 优先、`wget` 回退）拉取 `https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_best.txt`；主源不可达或列表无有效条目时自动回退至 jsDelivr 镜像 `https://cdn.jsdelivr.net/gh/ngosang/trackerslist@master/trackers_best.txt`（通过 `SEEDER_PUBLIC_TRACKER_LIST_URL` 自定义非空主源时自动禁用内置回退，通过 `SEEDER_PUBLIC_TRACKER_FALLBACK_URL=""` 亦可显式禁用回退）。
   - 列表解析器严格剥离首行 UTF-8 BOM、`\r` 与首尾空白，跳过空行、`#` 注释、超长行（`>2048` 字节）、含内部空白或控制字符的行，以及含英文逗号 `,` 的行（防止被 `mktorrent -a` 拆分为多条 Tracker），仅白名单放行 `udp://`、`http://`、`https://` 并校验合法主机/端口（支持 IPv6），**严格只取第 1 条合法 Tracker**。
 - **拉取失败降级策略**：
   - **交互模式**：原 Tracker 为空或命中疑似私有 Passkey（禁止回退原私有地址）时，询问是否降级生成无 Tracker（纯 DHT）公开种子或取消制种（默认 `n` 取消）；原 Tracker 为普通公开地址时，提供 `[1=生成无 Tracker（纯 DHT）公开种子 / 2=回退使用原配置 Tracker / 0=取消制种，默认0]`。
-  - **CLI `--auto-public-tracker` 模式**：默认**严格失败关闭（退出码 `1`）**；附加 `--allow-trackerless-fallback` 或设置 `SEEDER_ALLOW_TRACKERLESS_FALLBACK=1` 时，自动降级为无 Tracker（纯 DHT）公开种子并继续（返回 `0`）。若宿主机老旧版本 `mktorrent` 不支持省略 `-a`，失败诊断会明确提示原因。
+  - **CLI `--auto-public-tracker` 或非交互 `-y` + `AUTO_PUBLIC_TRACKER=1` 模式**：默认**严格失败关闭（退出码 `1`）**；附加 `--allow-trackerless-fallback` 或设置 `SEEDER_ALLOW_TRACKERLESS_FALLBACK=1` 时，自动降级为无 Tracker（纯 DHT）公开种子并继续（返回 `0`）。若宿主机老旧版本 `mktorrent` 不支持省略 `-a`，失败诊断会明确提示原因。
 - **三级二进制安全磁力链接（Magnet URI）与 `InfoHash` 自动显示 + BEP 27 防线**：
   - 仅在 BT 公开种子原子发布 `.torrent` 成功并清除实时进度条（`progress_ui_clear`）后立即计算，并在 `progress_ui_summary` 汇总内（分隔线与交互暂停前，避免返回主菜单清屏吞掉输出）输出 `Tracker`、40 位小写十六进制 `InfoHash` 与**独立无缩进无 ANSI 转义码的整行** `magnet:?xt=urn:btih:...`（`dn=` 优先取 `info.name.utf-8` 回退 `info.name` 并执行 RFC 3986 编码，`tr=` 合并 `announce` 与 `announce-list` 保序去重；纯 DHT 种子不输出 `&tr=`），便于终端三击复制或 `grep '^magnet:?xt=urn:btih:'` 直接提取。
   - **三级零新增依赖互斥引擎**（二进制安全免疫 `info.pieces` 中的 `\x00` 空字节与非 UTF-8 字节）：
@@ -628,7 +629,7 @@ SEEDER_TRUSTED_UPDATE_SHA256="<64位十六进制SHA256>" seeder --update
 | 配置缓存文件 | `${XDG_CACHE_HOME:-${HOME}/.cache}/seeder_improved/config.conf` | 目录 `0700`，文件 `0600` | 拒绝软链与非当前属主/组可写 |
 | 持久中文字体缓存 | `${XDG_CACHE_HOME:-${HOME}/.cache}/seeder_improved/fonts/LXGWWenKai-Regular.ttf` | 目录 `0700` | 无系统中文字体时按需单次下载并持久复用（`libass` `:fontsdir=.` 与 `drawtext` 共用，绝不残留至 `$THUMBS_DIR`） |
 
-### 2. 全部 20 项持久化配置键（`config.conf`）
+### 2. 全部 21 项持久化配置键（`config.conf`）
 
 - 交互式菜单修改配置后自动保存（除非传入 `--no-cache`）；一次性 CLI 运行默认不覆盖缓存，需显式传入 `--save-config`（保存失败返回非零退出码 `1`）；所有配置值均严格拦截换行符注入。
 - 向下兼容读取旧版配置键 `SRC_DIR` 并映射至 `LAST_SRC_DIR`；旧版配置缓存中遗留的已弃用键 `HEADER_CUSTOM_TEXT` 在加载时静默忽略，保存时不再写入。
@@ -646,15 +647,16 @@ SEEDER_TRUSTED_UPDATE_SHA256="<64位十六进制SHA256>" seeder --update
 | 9 | `TRACKER_URL` | `""` | Tracker Announce URL |
 | 10 | `PIECE_SIZE` | `""`（自动） | 分片大小指数（`14–30` 或留空自动优化） |
 | 11 | `IS_PRIVATE` | `1` | 种子类型（`1`=PT 私人种子，`0`=BT 公开种子） |
-| 12 | `SHOW_PROGRESS` | `1` | 是否显示制种与作图实时进度条（`1`=开启，`0`=关闭） |
-| 13 | `INCLUDE_THUMBS` | `n` | 制种是否包含缩略图目录（`y`/`n`） |
-| 14 | `LOGO_PATH` | `""` | 自定义 Logo 路径（`""`=默认启用内置矢量 SVG，若用户自放 `logo.png` 则优先；`builtin:svg`=强制内置 SVG；`none`=永久关闭） |
-| 15 | `TIMESTAMP_POS` | `bottom-center` | 拼图单格时间戳位置（`bottom-center` / `bottom-right` / `off`） |
-| 16 | `THUMB_CANVAS_WIDTH` | `2048` | 静态 4×4 详图目标画布宽度（`960–4096` 偶数；实际画布宽度按单格偶数像素向下对齐至不超过该值，如 `2048px` 对应 `2042px`） |
-| 17 | `GIF_FORMAT` | `gif` | 动图默认输出格式（`gif` / `webp`） |
-| 18 | `GIF_MAX_MB` | `5` | 单张动图默认体积上限 MB（`0` 表示不限制） |
-| 19 | `GIF_GRID_SPEC` | `4x4` | 动图拼图默认网格行列（`1<=R,C<=6` 且 `2<=R*C<=25`） |
-| 20 | `GIF_CLIP_SEC` | `2.0` | 动图拼图默认每格片段时长（`0.5–5.0` 秒） |
+| 12 | `AUTO_PUBLIC_TRACKER` | `0` | BT 公开种子制种时是否自动获取最新 1 条最佳公开 Tracker（`1`=开启，由 `[7]` 开启并跳过制种重复询问；`0`=关闭；PT 私人模式或显式 `-a` 时忽略） |
+| 13 | `SHOW_PROGRESS` | `1` | 是否显示制种与作图实时进度条（`1`=开启，`0`=关闭） |
+| 14 | `INCLUDE_THUMBS` | `n` | 制种是否包含缩略图目录（`y`/`n`） |
+| 15 | `LOGO_PATH` | `""` | 自定义 Logo 路径（`""`=默认启用内置矢量 SVG，若用户自放 `logo.png` 则优先；`builtin:svg`=强制内置 SVG；`none`=永久关闭） |
+| 16 | `TIMESTAMP_POS` | `bottom-center` | 拼图单格时间戳位置（`bottom-center` / `bottom-right` / `off`） |
+| 17 | `THUMB_CANVAS_WIDTH` | `2048` | 静态 4×4 详图目标画布宽度（`960–4096` 偶数；实际画布宽度按单格偶数像素向下对齐至不超过该值，如 `2048px` 对应 `2042px`） |
+| 18 | `GIF_FORMAT` | `gif` | 动图默认输出格式（`gif` / `webp`） |
+| 19 | `GIF_MAX_MB` | `5` | 单张动图默认体积上限 MB（`0` 表示不限制） |
+| 20 | `GIF_GRID_SPEC` | `4x4` | 动图拼图默认网格行列（`1<=R,C<=6` 且 `2<=R*C<=25`） |
+| 21 | `GIF_CLIP_SEC` | `2.0` | 动图拼图默认每格片段时长（`0.5–5.0` 秒） |
 
 ### 3. 全部 21 项环境变量（`SEEDER_*` 与 `XDG_*`）
 

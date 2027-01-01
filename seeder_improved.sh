@@ -1309,6 +1309,7 @@ load_config_cache() {
                 fi
                 ;;
             IS_PRIVATE) [[ "$value" =~ ^[01]$ ]] && IS_PRIVATE="$value" ;;
+            AUTO_PUBLIC_TRACKER) [[ "$value" =~ ^[01]$ ]] && AUTO_PUBLIC_TRACKER="$value" ;;
             SHOW_PROGRESS) [[ "$value" =~ ^[01]$ ]] && SHOW_PROGRESS="$value" ;;
             INCLUDE_THUMBS)
                 lower_val=$(to_lower "$value")
@@ -1374,6 +1375,7 @@ save_config_cache() {
     local dir_mode dir_perm safe_piece_size="" val
     local save_torrent_dir="" save_last_src="$LAST_SRC_DIR"
     local save_torrent_mode="$TORRENT_DIR_MODE"
+    local save_auto_pub="${AUTO_PUBLIC_TRACKER:-0}"
     local save_ts_pos="$TIMESTAMP_POS" save_canvas_w="$THUMB_CANVAS_WIDTH"
     local save_gif_fmt="$GIF_FORMAT" save_gif_mb="$GIF_MAX_MB"
     local save_gif_grid="$GIF_GRID_SPEC" save_gif_clip="$GIF_CLIP_SEC"
@@ -1390,6 +1392,10 @@ save_config_cache() {
     else
         save_torrent_dir=""
     fi
+    case "$save_auto_pub" in
+        0|1) ;;
+        *) save_auto_pub="0" ;;
+    esac
 
     validate_timestamp_pos "$save_ts_pos" || save_ts_pos="bottom-center"
     validate_thumb_canvas_width "$save_canvas_w" || save_canvas_w="2048"
@@ -1401,7 +1407,7 @@ save_config_cache() {
     for val in \
         "$save_last_src" "$RECENT_DIR_1" "$RECENT_DIR_2" "$RECENT_DIR_3" "$RECENT_DIR_4" "$RECENT_DIR_5" \
         "$save_torrent_mode" "$save_torrent_dir" "$TRACKER_URL" "$PIECE_SIZE" \
-        "$IS_PRIVATE" "$SHOW_PROGRESS" "$INCLUDE_THUMBS" \
+        "$IS_PRIVATE" "$save_auto_pub" "$SHOW_PROGRESS" "$INCLUDE_THUMBS" \
         "$LOGO_PATH" "$save_ts_pos" "$save_canvas_w" \
         "$save_gif_fmt" "$save_gif_mb" "$save_gif_grid" "$save_gif_clip"; do
         if [[ "$val" == *$'\n'* ]] || [[ "$val" == *$'\r'* ]]; then
@@ -1461,6 +1467,7 @@ save_config_cache() {
             printf 'TRACKER_URL=%s\n' "$TRACKER_URL"
             printf 'PIECE_SIZE=%s\n' "$safe_piece_size"
             printf 'IS_PRIVATE=%s\n' "$IS_PRIVATE"
+            printf 'AUTO_PUBLIC_TRACKER=%s\n' "$save_auto_pub"
             printf 'SHOW_PROGRESS=%s\n' "$SHOW_PROGRESS"
             printf 'INCLUDE_THUMBS=%s\n' "$INCLUDE_THUMBS"
             printf 'LOGO_PATH=%s\n' "$LOGO_PATH"
@@ -1500,6 +1507,7 @@ reset_config_defaults() {
     TRACKER_URL=""
     PIECE_SIZE=""
     IS_PRIVATE="1"
+    AUTO_PUBLIC_TRACKER="0"
     SHOW_PROGRESS="1"
     INCLUDE_THUMBS="n"
     LOGO_PATH=""
@@ -1749,7 +1757,7 @@ is_likely_private_tracker_url() {
     [ -n "$url" ] || return 1
     lower_url=$(to_lower "$url")
     case "$lower_url" in
-        *passkey=*|*authkey=*|*torrent_pass=*|*secret=*|*announce_key=*|*/passkey/*)
+        *passkey=*|*authkey=*|*torrent_pass=*|*secret=*|*announce_key=*|*credential=*|*/passkey/*)
             return 0
             ;;
         *)
@@ -2701,7 +2709,9 @@ main_menu() {
         else
             torrent_mode_label="种子跟随目录"
         fi
-        if [ -n "$TRACKER_URL" ]; then
+        if [ "$IS_PRIVATE" != "1" ] && { [ "${CLI_AUTO_PUBLIC_TRACKER:-0}" = "1" ] || { [ "${AUTO_PUBLIC_TRACKER:-0}" = "1" ] && [ "${CLI_TRACKER_SET:-0}" != "1" ]; }; }; then
+            tracker_state="自动"
+        elif [ -n "$TRACKER_URL" ]; then
             tracker_state="已设"
         else
             tracker_state="未设"
@@ -2854,6 +2864,7 @@ TRACKER_URL=""
 PIECE_SIZE="" # 留空时根据目录大小自动选择分片大小
 MKTORRENT_ARGS=()
 IS_PRIVATE="1"  # 默认是私人种子
+AUTO_PUBLIC_TRACKER="0"  # BT 公开种子是否在制种时自动获取最新最佳公开 Tracker（0=关闭 / 1=开启）
 SHOW_PROGRESS="1"  # 默认显示进度
 INCLUDE_THUMBS="n"  # 默认不将缩略图加入种子
 COLOR_SUPPORT="0"
@@ -3645,43 +3656,126 @@ choose_dir() {
     pause_and_continue
 }
 
-# 设置种子参数（整合 Tracker、分片、PT/BT 与进度显示开关）
+# 设置种子参数（先选 PT/BT 种子类型，再按类型配置 Tracker、分片与进度显示开关）
 set_torrent_info() {
     local new_tracker="$TRACKER_URL"
     local new_piece_size="$PIECE_SIZE"
     local new_is_private="$IS_PRIVATE"
+    local new_auto_public_tracker="${AUTO_PUBLIC_TRACKER:-0}"
     local new_show_progress="$SHOW_PROGRESS"
-    local input_tracker="" input_piece_size="" input_private="" input_progress=""
-    local lower_tracker="" lower_piece="" default_private="" parsed_private="" default_progress="" parsed_progress=""
+    local current_tracker_display="" default_tracker_hint=""
+    local input_public="" default_public="" parsed_public=""
+    local input_auto_bt="" default_auto_bt="" parsed_auto_bt=""
+    local input_tracker="" lower_tracker="" need_manual_tracker="0"
+    local input_piece_size="" lower_piece=""
+    local input_progress="" default_progress="" parsed_progress=""
+    local fetch_rc=0
+
+    if [ "$IS_PRIVATE" = "0" ] && [ "${AUTO_PUBLIC_TRACKER:-0}" = "1" ]; then
+        if [ -n "$TRACKER_URL" ]; then
+            current_tracker_display="自动获取最佳公开 Tracker （已保留原 Tracker 配置）"
+        else
+            current_tracker_display="自动获取最佳公开 Tracker"
+        fi
+    elif [ -n "$TRACKER_URL" ]; then
+        current_tracker_display="$TRACKER_URL"
+    else
+        current_tracker_display="未设置"
+    fi
 
     clear_screen
     show_separator
     printf '  种子与输出参数设置\n'
     show_separator
-    echo "当前 Tracker  : $([ -n "$TRACKER_URL" ] && printf '%s' "$TRACKER_URL" || printf '未设置')"
-    echo "当前分片大小  : $([ -n "$PIECE_SIZE" ] && printf '%s' "$PIECE_SIZE" || printf '自动')"
     echo "当前种子类型  : $([ "$IS_PRIVATE" = "1" ] && printf 'PT (私人种子)' || printf 'BT (公开种子)')"
+    echo "当前 Tracker  : $current_tracker_display"
+    echo "当前分片大小  : $([ -n "$PIECE_SIZE" ] && printf '%s' "$PIECE_SIZE" || printf '自动')"
     echo "种子输出目录  : ${TORRENT_DIR:-未设置} （$([ "$TORRENT_DIR_MODE" = "fixed" ] && printf '固定目录' || printf '跟随任务目录')）"
     echo "实时进度条    : $([ "$SHOW_PROGRESS" = "1" ] && printf '开启' || printf '关闭')"
     show_separator
 
-    if ! IFS= read -rp "请输入Tracker地址（默认$([ -n "$TRACKER_URL" ] && printf '%s' "$TRACKER_URL" || printf '留空')；输入 none/clear 清空）: " input_tracker; then
+    # 1. 先询问是否为 BT 公开种子
+    default_public=$([ "$IS_PRIVATE" = "0" ] && printf 'y' || printf 'n')
+    printf '%s' "是否为 BT 公开种子？(y=BT公开种子 / n=PT私人种子，默认${default_public}): "
+    if ! IFS= read -r input_public; then
         printf '\n'
         return 1
     fi
-    if [ -n "$input_tracker" ]; then
-        lower_tracker=$(to_lower "$input_tracker")
-        if [ "$lower_tracker" = "none" ] || [ "$lower_tracker" = "clear" ]; then
-            new_tracker=""
+    [ -t 0 ] || printf '\n'
+    if ! parsed_public=$(parse_yes_no "$input_public" "$default_public"); then
+        color_echo "31" "错误: 无效输入 '$input_public'，请输入 y/yes (BT公开种子) 或 n/no (PT私人种子)（未修改现有设置）"
+        pause_and_continue
+        return 1
+    fi
+
+    # 2. 按种子类型分流配置 Tracker
+    if [ "$parsed_public" = "y" ]; then
+        new_is_private="0"
+        if [ "${AUTO_PUBLIC_TRACKER:-0}" = "1" ] || [ -z "$TRACKER_URL" ] || is_likely_private_tracker_url "$TRACKER_URL"; then
+            default_auto_bt="y"
         else
-            new_tracker="$input_tracker"
+            default_auto_bt="n"
+        fi
+        printf '%s' "是否在制种时自动获取最新一条最佳公开 Tracker？(y=自动获取 / n=手动输入或留空，默认${default_auto_bt}): "
+        if ! IFS= read -r input_auto_bt; then
+            printf '\n'
+            return 1
+        fi
+        [ -t 0 ] || printf '\n'
+        if ! parsed_auto_bt=$(parse_yes_no "$input_auto_bt" "$default_auto_bt"); then
+            color_echo "31" "错误: 无效输入 '$input_auto_bt'，请输入 y/yes 或 n/no（未修改现有设置）"
+            pause_and_continue
+            return 1
+        fi
+        if [ "$parsed_auto_bt" = "y" ]; then
+            new_auto_public_tracker="1"
+            echo "正在联网预览最新一条最佳公开 Tracker..."
+            fetch_rc=0
+            fetch_best_public_tracker || fetch_rc=$?
+            if [ "$fetch_rc" -eq 0 ] && [ -n "$FETCHED_PUBLIC_TRACKER" ]; then
+                color_echo "32" "✓ 已自动获取最新最佳公开 Tracker: ${FETCHED_PUBLIC_TRACKER} （制种时将自动选用最新一条，无需再次询问）"
+            else
+                color_echo "33" "⚠️ 当前暂无法联网预览公开 Tracker（${LAST_TRACKER_FETCH_ERROR:-未知错误}），已开启自动获取，制种时将自动尝试获取"
+            fi
+        else
+            new_auto_public_tracker="0"
+            need_manual_tracker="1"
+        fi
+    else
+        new_is_private="1"
+        new_auto_public_tracker="0"
+        need_manual_tracker="1"
+    fi
+
+    if [ "$need_manual_tracker" = "1" ]; then
+        if [ -n "$TRACKER_URL" ]; then
+            default_tracker_hint="$TRACKER_URL"
+        else
+            default_tracker_hint="留空"
+        fi
+        printf '%s' "请输入Tracker地址（默认${default_tracker_hint}；输入 none/clear 清空）: "
+        if ! IFS= read -r input_tracker; then
+            printf '\n'
+            return 1
+        fi
+        [ -t 0 ] || printf '\n'
+        if [ -n "$input_tracker" ]; then
+            lower_tracker=$(to_lower "$input_tracker")
+            if [ "$lower_tracker" = "none" ] || [ "$lower_tracker" = "clear" ]; then
+                new_tracker=""
+            else
+                new_tracker="$input_tracker"
+            fi
         fi
     fi
 
-    if ! IFS= read -rp "请输入分片大小指数（14-30，标准 mktorrent 1.1 支持 15-28 [32KiB-256MiB]，扩展分支支持 14-30；如18=256KiB，20=1MiB，留空或输入auto自动）: " input_piece_size; then
+    # 3. 分片大小指数
+    printf '%s' "请输入分片大小指数（14-30，标准 mktorrent 1.1 支持 15-28 [32KiB-256MiB]，扩展分支支持 14-30；如18=256KiB，20=1MiB，留空或输入auto自动）: "
+    if ! IFS= read -r input_piece_size; then
         printf '\n'
         return 1
     fi
+    [ -t 0 ] || printf '\n'
     lower_piece=$(to_lower "$input_piece_size")
     if [ -z "$input_piece_size" ] || [ "$lower_piece" = "auto" ]; then
         new_piece_size=""
@@ -3693,27 +3787,14 @@ set_torrent_info() {
         return 1
     fi
 
-    default_private=$([ "$IS_PRIVATE" = "1" ] && printf 'y' || printf 'n')
-    if ! IFS= read -rp "种子类型是否为 PT (私人种子)？(y=PT / n=BT公开种子，默认${default_private}): " input_private; then
-        printf '\n'
-        return 1
-    fi
-    if ! parsed_private=$(parse_yes_no "$input_private" "$default_private"); then
-        color_echo "31" "错误: 无效输入 '$input_private'，请输入 y/yes (PT) 或 n/no (BT)（未修改现有设置）"
-        pause_and_continue
-        return 1
-    fi
-    if [ "$parsed_private" = "y" ]; then
-        new_is_private="1"
-    else
-        new_is_private="0"
-    fi
-
+    # 4. 实时进度条开关
     default_progress=$([ "$SHOW_PROGRESS" = "1" ] && printf 'y' || printf 'n')
-    if ! IFS= read -rp "是否在制种与作图时显示实时进度条？(y/n，默认${default_progress}): " input_progress; then
+    printf '%s' "是否在制种与作图时显示实时进度条？(y/n，默认${default_progress}): "
+    if ! IFS= read -r input_progress; then
         printf '\n'
         return 1
     fi
+    [ -t 0 ] || printf '\n'
     if ! parsed_progress=$(parse_yes_no "$input_progress" "$default_progress"); then
         color_echo "31" "错误: 无效输入 '$input_progress'，请输入 y/yes 或 n/no（未修改现有设置）"
         pause_and_continue
@@ -3725,17 +3806,25 @@ set_torrent_info() {
         new_show_progress="0"
     fi
 
-    [ -n "$input_tracker" ] && CLI_TRACKER_SET="0"
+    if [ -n "$input_tracker" ] || [ "$new_auto_public_tracker" = "1" ]; then
+        CLI_TRACKER_SET="0"
+    fi
+    if [ "$new_is_private" = "1" ] || [ "$new_auto_public_tracker" = "0" ]; then
+        CLI_AUTO_PUBLIC_TRACKER="0"
+    fi
     TRACKER_URL="$new_tracker"
     PIECE_SIZE="$new_piece_size"
     IS_PRIVATE="$new_is_private"
+    AUTO_PUBLIC_TRACKER="$new_auto_public_tracker"
     SHOW_PROGRESS="$new_show_progress"
 
     if [ "$IS_PRIVATE" = "1" ]; then
         color_echo "32" "✓ 设置为 PT (私人种子)"
     else
         color_echo "33" "✓ 设置为 BT (公开种子)"
-        if [ -z "$TRACKER_URL" ]; then
+        if [ "$AUTO_PUBLIC_TRACKER" = "1" ]; then
+            color_echo "32" "✓ 公开 Tracker: 自动获取最新最佳公开 Tracker（制种时无需重复询问）"
+        elif [ -z "$TRACKER_URL" ]; then
             echo "提示: 公开种子可在制种时自动获取一条最佳公开 Tracker（无需提前配置）"
         fi
     fi
@@ -3828,11 +3917,25 @@ show_current_settings() {
     [ "$SOURCE_KIND" != "unknown" ] && echo "缩略图目录: $THUMBS_DIR"
     echo "种子输出模式: $([ "$TORRENT_DIR_MODE" = "fixed" ] && printf '固定目录' || printf '跟随任务目录')"
     echo "种子目录: $TORRENT_DIR"
-    echo "Tracker: $([ -n "$TRACKER_URL" ] && printf '%s' "$TRACKER_URL" || printf '未设置')"
+    if [ "$IS_PRIVATE" = "0" ] && { [ "${CLI_AUTO_PUBLIC_TRACKER:-0}" = "1" ] || { [ "${AUTO_PUBLIC_TRACKER:-0}" = "1" ] && [ "${CLI_TRACKER_SET:-0}" != "1" ]; }; }; then
+        if [ -n "$TRACKER_URL" ]; then
+            echo "Tracker: 自动获取最佳公开 Tracker （已保留原 Tracker 配置）"
+        else
+            echo "Tracker: 自动获取最佳公开 Tracker"
+        fi
+    else
+        echo "Tracker: $([ -n "$TRACKER_URL" ] && printf '%s' "$TRACKER_URL" || printf '未设置')"
+    fi
     echo "分片大小指数: $([ -n "$PIECE_SIZE" ] && printf '%s' "$PIECE_SIZE" || printf '自动（按目录大小计算）')"
     echo "种子类型: $([ "$IS_PRIVATE" = "1" ] && printf 'PT (私人种子)' || printf 'BT (公开种子) （制种支持自动公开 Tracker 与磁力链接显示）')"
     if [ "${CLI_AUTO_PUBLIC_TRACKER:-0}" = "1" ]; then
         echo "自动公开 Tracker: 本次已启用 (--auto-public-tracker)"
+    elif [ "$IS_PRIVATE" = "0" ] && [ "${AUTO_PUBLIC_TRACKER:-0}" = "1" ]; then
+        if [ "${CLI_TRACKER_SET:-0}" = "1" ]; then
+            echo "自动公开 Tracker: 已开启（本次因显式指定 -a/--announce 而暂不生效）"
+        else
+            echo "自动公开 Tracker: 已开启（制种时自动获取最新一条，无需重复询问）"
+        fi
     fi
     echo "进度显示: $([ "$SHOW_PROGRESS" = "1" ] && printf '开启' || printf '关闭')"
     echo "缩略图加入种子: $([ "$INCLUDE_THUMBS" = "y" ] && printf '是' || printf '否')"
@@ -5201,8 +5304,12 @@ generate_torrent() {
 
     # 公开种子（BT）最佳公开 Tracker 解析与询问矩阵（S5-S10，绝不修改全局 TRACKER_URL 与磁盘缓存）
     if [ "$IS_PRIVATE" != "1" ]; then
-        if [ "${CLI_AUTO_PUBLIC_TRACKER:-0}" = "1" ]; then
-            # S5: CLI 显式 --auto-public-tracker
+        if [ "${CLI_TRACKER_SET:-0}" = "1" ]; then
+            # S6: CLI 显式指定 -a/--announce（优先于持久化 AUTO_PUBLIC_TRACKER）
+            effective_tracker="$TRACKER_URL"
+            tracker_source_mode="configured"
+        elif [ "${CLI_AUTO_PUBLIC_TRACKER:-0}" = "1" ] || [ "${AUTO_PUBLIC_TRACKER:-0}" = "1" ]; then
+            # S5 / 持久化 AUTO_PUBLIC_TRACKER=1: 自动获取一条最佳公开 Tracker（无需重复询问）
             echo "正在自动获取一条最佳公开 Tracker..."
             fetch_rc=0
             fetch_best_public_tracker || fetch_rc=$?
@@ -5212,21 +5319,73 @@ generate_torrent() {
                 color_echo "32" "✓ 已自动获取最佳公开 Tracker: $effective_tracker"
             else
                 color_echo "33" "⚠️ 自动获取公开 Tracker 失败: ${LAST_TRACKER_FETCH_ERROR:-未知错误}" >&2
-                if [ "$allow_tl_fallback" = "1" ]; then
-                    color_echo "33" "⚠️ 已按 --allow-trackerless-fallback 降级为无 Tracker（纯 DHT）公开种子继续制种" >&2
-                    effective_tracker=""
-                    tracker_source_mode="trackerless"
+                if [ "${CLI_AUTO_PUBLIC_TRACKER:-0}" = "1" ] || [ "${AUTO_YES:-0}" = "1" ]; then
+                    if [ "$allow_tl_fallback" = "1" ]; then
+                        color_echo "33" "⚠️ 已按 --allow-trackerless-fallback 降级为无 Tracker（纯 DHT）公开种子继续制种" >&2
+                        effective_tracker=""
+                        tracker_source_mode="trackerless"
+                    else
+                        if [ "${CLI_AUTO_PUBLIC_TRACKER:-0}" = "1" ]; then
+                            color_echo "31" "错误: --auto-public-tracker 获取最佳公开 Tracker 失败，已终止制种（如需允许降级生成纯 DHT 无 Tracker 种子，请附加 --allow-trackerless-fallback）" >&2
+                        else
+                            color_echo "31" "错误: 自动获取最佳公开 Tracker 失败，非交互模式下已终止制种（如需允许降级生成纯 DHT 无 Tracker 种子，请附加 --allow-trackerless-fallback）" >&2
+                        fi
+                        show_separator
+                        pause_and_continue
+                        return 1
+                    fi
                 else
-                    color_echo "31" "错误: --auto-public-tracker 获取最佳公开 Tracker 失败，已终止制种（如需允许降级生成纯 DHT 无 Tracker 种子，请附加 --allow-trackerless-fallback）" >&2
-                    show_separator
-                    pause_and_continue
-                    return 1
+                    # 交互模式（已开启 AUTO_PUBLIC_TRACKER=1）拉取失败：沿用 §3.6 降级策略
+                    if [ -z "$TRACKER_URL" ] || is_likely_private_tracker_url "$TRACKER_URL"; then
+                        # Subcase A: 未配置 Tracker 或疑似含私有 PT Passkey -> 禁止回退至原配置 Tracker
+                        printf '%s' "是否继续生成无 Tracker（纯 DHT）公开种子？(y=继续生成 / n=取消制种，默认n): "
+                        if ! IFS= read -r fallback_choice; then
+                            printf '\n'
+                            echo "已取消本次制种"
+                            show_separator
+                            pause_and_continue
+                            return 1
+                        fi
+                        [ -t 0 ] || printf '\n'
+                        if parsed_fallback_choice=$(parse_yes_no "$fallback_choice" "n") && [ "$parsed_fallback_choice" = "y" ]; then
+                            effective_tracker=""
+                            tracker_source_mode="trackerless"
+                        else
+                            echo "已取消本次制种"
+                            show_separator
+                            pause_and_continue
+                            return 1
+                        fi
+                    else
+                        # Subcase B: 普通手动公开 Tracker 配置 -> 可选纯 DHT / 回退原配置 / 取消
+                        printf '%s' "请选择后续操作 [1=生成无 Tracker（纯 DHT）公开种子 / 2=回退使用原配置 Tracker / 0=取消制种，默认0]: "
+                        if ! IFS= read -r fallback_choice; then
+                            printf '\n'
+                            echo "已取消本次制种"
+                            show_separator
+                            pause_and_continue
+                            return 1
+                        fi
+                        [ -t 0 ] || printf '\n'
+                        case "$fallback_choice" in
+                            1)
+                                effective_tracker=""
+                                tracker_source_mode="trackerless"
+                                ;;
+                            2)
+                                effective_tracker="$TRACKER_URL"
+                                tracker_source_mode="configured"
+                                ;;
+                            *)
+                                echo "已取消本次制种"
+                                show_separator
+                                pause_and_continue
+                                return 1
+                                ;;
+                        esac
+                    fi
                 fi
             fi
-        elif [ "${CLI_TRACKER_SET:-0}" = "1" ]; then
-            # S6: CLI 显式指定 -a/--announce
-            effective_tracker="$TRACKER_URL"
-            tracker_source_mode="configured"
         elif [ "${AUTO_YES:-0}" = "1" ]; then
             # S7 / S8: 非交互 -y/--yes 且未指定 --auto-public-tracker / -a
             if [ -n "$TRACKER_URL" ]; then
