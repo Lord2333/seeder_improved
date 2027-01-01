@@ -11,7 +11,7 @@ SEEDER_INVOKED_CMD="$SCRIPT_INVOKED_PATH"
 # ========================================
 # 版本信息
 # ========================================
-SCRIPT_VERSION="1.0.9"
+SCRIPT_VERSION="1.0.10"
 SCRIPT_APP_ID="seeder_improved"
 SEEDER_GITHUB_RAW_URL_CUSTOM="0"
 if [ -n "${SEEDER_GITHUB_RAW_URL:-}" ]; then
@@ -2310,6 +2310,7 @@ THUMBS_DIR=""
 THUMB_MARKER_DIR=""
 THUMB_FONT_PATH=""
 THUMB_FONT_FAILED="0"
+HEADER_ASCII_WARNED="0"
 RENDERED_HEADER_HEIGHT="0"
 RENDERED_HEADER_HAS_LOGO="0"
 RENDERED_HEADER_ENGINE=""
@@ -3823,6 +3824,15 @@ check_dependencies() {
         echo "静默增强未安装: ${ENH_MISSING_LIST[*]}"
     fi
 
+    local cjk_cache_dir="" cjk_cache_font=""
+    if ! system_has_any_cjk_font; then
+        cjk_cache_dir=$(font_cache_dir_path 2>/dev/null || true)
+        cjk_cache_font="${cjk_cache_dir}/LXGWWenKai-Regular.ttf"
+        if [ -z "$cjk_cache_dir" ] || [ ! -s "$(safe_path "$cjk_cache_font")" ]; then
+            echo "提示: 未检测到系统中文字体，生成缩略图时将自动缓存 LXGWWenKai-Regular.ttf（离线可安装 fonts-wqy-zenhei / fonts-noto-cjk）"
+        fi
+    fi
+
     if (( CORE_MISSING_COUNT == 0 )); then
         color_echo "32" "✓ 核心系统依赖检查完成"
     fi
@@ -5297,11 +5307,12 @@ find_system_cjk_ascii_font() {
         lower_f=$(to_lower "$fpath")
         prio=999
         case "$lower_f" in
-            *notosanscjk*|*noto*cjk*) prio=1 ;;
-            *sourcehansans*) prio=2 ;;
+            *notosanscjk*|*notoserifcjk*|*noto*cjk*) prio=1 ;;
+            *sourcehansans*|*sourcehanserif*) prio=2 ;;
             *wenquanyi*|*wqy*) prio=3 ;;
             *sarasa*) prio=4 ;;
             *lxgwwenkai*) prio=5 ;;
+            *pingfang*|*hiraginosansgb*|*stheiti*) prio=6 ;;
             *) continue ;;
         esac
         if [ "$prio" -lt "$best_prio" ]; then
@@ -5313,6 +5324,249 @@ find_system_cjk_ascii_font() {
 
     if [ -n "$best_path" ]; then
         printf '%s\n' "$best_path"
+        return 0
+    fi
+    return 1
+}
+
+# 检测系统 fontconfig / 常见字体目录是否存在任意可用中文字体（供 libass 判断是否需缓存字体）
+system_has_any_cjk_font() {
+    local fc_out="" line="" fpath="" safe_f=""
+    local cand_dir="" safe_dir="" found_files=""
+    local -a font_dirs=()
+
+    if command -v fc-list &>/dev/null; then
+        fc_out=$(fc-list ':lang=zh' file 2>/dev/null || true)
+        [ -n "$fc_out" ] || return 1
+        while IFS= read -r line || [ -n "$line" ]; do
+            line="${line%$'\r'}"
+            fpath="${line%%:*}"
+            fpath="${fpath#"${fpath%%[![:space:]]*}"}"
+            fpath="${fpath%"${fpath##*[![:space:]]}"}"
+            [ -n "$fpath" ] || continue
+            safe_f=$(safe_path "$fpath")
+            if [ -f "$safe_f" ] && [ -r "$safe_f" ] && [ -s "$safe_f" ]; then
+                return 0
+            fi
+        done <<< "$fc_out"
+        return 1
+    fi
+
+    for cand_dir in \
+        "/usr/share/fonts" \
+        "/usr/local/share/fonts" \
+        "/System/Library/Fonts" \
+        "/Library/Fonts"; do
+        safe_dir=$(safe_path "$cand_dir")
+        if [ -d "$safe_dir" ]; then
+            font_dirs+=("$safe_dir")
+        fi
+    done
+
+    if [ -n "${XDG_DATA_HOME:-}" ]; then
+        cand_dir="${XDG_DATA_HOME%/}/fonts"
+        safe_dir=$(safe_path "$cand_dir")
+        if [ -d "$safe_dir" ]; then
+            font_dirs+=("$safe_dir")
+        fi
+    elif [ -n "${HOME:-}" ]; then
+        cand_dir="${HOME%/}/.local/share/fonts"
+        safe_dir=$(safe_path "$cand_dir")
+        if [ -d "$safe_dir" ]; then
+            font_dirs+=("$safe_dir")
+        fi
+    fi
+
+    if [ -n "${HOME:-}" ]; then
+        for cand_dir in "${HOME%/}/.fonts" "${HOME%/}/Library/Fonts"; do
+            safe_dir=$(safe_path "$cand_dir")
+            if [ -d "$safe_dir" ]; then
+                font_dirs+=("$safe_dir")
+            fi
+        done
+    fi
+
+    [ "${#font_dirs[@]}" -gt 0 ] || return 1
+
+    found_files=$(find "${font_dirs[@]}" \( -type f -o -type l \) 2>/dev/null | \
+        LC_ALL=C awk '{
+            f = $0
+            n = split(f, parts, "/")
+            lb = tolower(parts[n])
+            if (lb ~ /\.(ttf|otf|ttc|otc|dfont)$/ && \
+                lb ~ /(noto.*cjk|sourcehan|wenquanyi|wqy|droidsansfallback|sarasa|lxgw|pingfang|stheiti|hiragino.*gb|ar.*pl|ukai|uming)/) {
+                print f
+            }
+        }' || true)
+    [ -n "$found_files" ] || return 1
+
+    while IFS= read -r fpath || [ -n "$fpath" ]; do
+        [ -n "$fpath" ] || continue
+        safe_f=$(safe_path "$fpath")
+        if [ -f "$safe_f" ] && [ -r "$safe_f" ] && [ -s "$safe_f" ]; then
+            return 0
+        fi
+    done <<< "$found_files"
+    return 1
+}
+
+# 解析字体文件字族名（供 libass Style: Default,<Fontname> 使用；自动清理逗号与控制字符）
+# 参数: <font_file> [orig_path]
+resolve_font_family_name() {
+    local font_file="$1"
+    local orig_path="${2:-$1}"
+    local safe_f="" raw_out="" line="" fam="" fam_head=""
+    local base_orig="" base_file="" lower_name=""
+
+    [ -n "$font_file" ] || return 1
+    safe_f=$(safe_path "$font_file")
+    [ -f "$safe_f" ] && [ -r "$safe_f" ] && [ -s "$safe_f" ] || return 1
+
+    # Priority 1: fc-query（按行输出兼容 .ttc 多面字体，取首个非空字族名）
+    if command -v fc-query &>/dev/null; then
+        raw_out=$(fc-query --format='%{family[0]}\n' -- "$safe_f" 2>/dev/null || true)
+        while IFS= read -r line || [ -n "$line" ]; do
+            line="${line%$'\r'}"
+            line="${line#"${line%%[![:space:]]*}"}"
+            line="${line%"${line##*[![:space:]]}"}"
+            if [ -n "$line" ]; then
+                fam="$line"
+                break
+            fi
+        done <<< "$raw_out"
+        if [ -n "$fam" ]; then
+            fam=$(printf '%s' "$fam" | LC_ALL=C tr '\r\n' '  ')
+            if [[ "$fam" == *,* ]]; then
+                fam_head="${fam%%,*}"
+                fam_head="${fam_head#"${fam_head%%[![:space:]]*}"}"
+                fam_head="${fam_head%"${fam_head##*[![:space:]]}"}"
+                if [ -n "$fam_head" ]; then
+                    fam="$fam_head"
+                else
+                    fam=$(printf '%s' "$fam" | LC_ALL=C tr ',' ' ')
+                fi
+            fi
+            fam="${fam#"${fam%%[![:space:]]*}"}"
+            fam="${fam%"${fam##*[![:space:]]}"}"
+        fi
+    fi
+
+    # Priority 2: 已知缓存字体文件名回退（无 fc-query / python3 依赖）
+    if [ -z "$fam" ]; then
+        base_orig=$(basename -- "$(safe_path "$orig_path")")
+        base_file=$(basename -- "$safe_f")
+        lower_name=$(to_lower "${base_orig}|${base_file}")
+        case "$lower_name" in
+            *lxgwwenkaimono*) fam="LXGW WenKai Mono" ;;
+            *lxgwwenkai*) fam="LXGW WenKai" ;;
+        esac
+    fi
+
+    # Priority 3: python3 解析 OpenType/TrueType/TTC name 表（优先 nameID 16，回退 nameID 1）
+    if [ -z "$fam" ] && command -v python3 &>/dev/null; then
+        fam=$(python3 -c '
+import struct, sys
+
+def parse_family(path):
+    with open(path, "rb") as f:
+        hdr = f.read(12)
+        if len(hdr) < 12:
+            return ""
+        if hdr[:4] == b"ttcf":
+            num_fonts = struct.unpack(">I", hdr[8:12])[0]
+            if num_fonts <= 0 or num_fonts > 256:
+                return ""
+            arr = f.read(4 * num_fonts)
+            if len(arr) < 4:
+                return ""
+            offsets = list(struct.unpack(">" + "I" * (len(arr) // 4), arr))
+        else:
+            offsets = [0]
+        for sfnt_off in offsets:
+            f.seek(sfnt_off)
+            sfnt = f.read(12)
+            if len(sfnt) < 12:
+                continue
+            ver, num_tables = struct.unpack(">4sH", sfnt[:6])
+            if ver not in (b"\x00\x01\x00\x00", b"OTTO", b"true", b"typ1") or num_tables > 1024:
+                continue
+            name_off = name_len = 0
+            for _ in range(num_tables):
+                rec = f.read(16)
+                if len(rec) < 16:
+                    break
+                t_tag, _, t_off, t_len = struct.unpack(">4sIII", rec)
+                if t_tag == b"name":
+                    name_off, name_len = t_off, t_len
+                    break
+            if not name_off or name_len < 6:
+                continue
+            f.seek(name_off)
+            nhdr = f.read(6)
+            if len(nhdr) < 6:
+                continue
+            _, count, str_off = struct.unpack(">HHH", nhdr)
+            if count > 4096:
+                count = 4096
+            storage = name_off + str_off
+            cands = []
+            for i in range(count):
+                f.seek(name_off + 6 + i * 12)
+                nrec = f.read(12)
+                if len(nrec) < 12:
+                    break
+                pid, eid, lid, nid, slen, soff = struct.unpack(">HHHHHH", nrec)
+                if nid not in (16, 1) or slen <= 0:
+                    continue
+                if pid == 3 and eid in (0, 1, 10):
+                    enc = "utf-16-be"
+                elif pid == 0:
+                    enc = "utf-16-be"
+                elif pid == 1 and eid == 0:
+                    enc = "mac_roman"
+                else:
+                    continue
+                f.seek(storage + soff)
+                raw = f.read(slen)
+                if not raw:
+                    continue
+                val = raw.decode(enc, errors="ignore").replace("\x00", "").replace("\r", " ").replace("\n", " ").strip()
+                if not val:
+                    continue
+                is_en = (pid == 3 and lid == 0x0409) or (pid == 1 and lid == 0) or (pid == 0)
+                plat_p = 0 if pid == 3 else (1 if pid == 0 else 2)
+                cands.append((0 if nid == 16 else 1, 0 if is_en else 1, plat_p, val))
+            if cands:
+                cands.sort(key=lambda x: (x[0], x[1], x[2]))
+                return cands[0][3]
+    return ""
+
+try:
+    out = parse_family(sys.argv[1])
+    if out:
+        sys.stdout.write(out + "\n")
+except Exception:
+    pass
+' "$safe_f" 2>/dev/null || true)
+        if [ -n "$fam" ]; then
+            fam=$(printf '%s' "$fam" | LC_ALL=C tr '\r\n' '  ')
+            if [[ "$fam" == *,* ]]; then
+                fam_head="${fam%%,*}"
+                fam_head="${fam_head#"${fam_head%%[![:space:]]*}"}"
+                fam_head="${fam_head%"${fam_head##*[![:space:]]}"}"
+                if [ -n "$fam_head" ]; then
+                    fam="$fam_head"
+                else
+                    fam=$(printf '%s' "$fam" | LC_ALL=C tr ',' ' ')
+                fi
+            fi
+            fam="${fam#"${fam%%[![:space:]]*}"}"
+            fam="${fam%"${fam##*[![:space:]]}"}"
+        fi
+    fi
+
+    if [ -n "$fam" ]; then
+        printf '%s\n' "$fam"
         return 0
     fi
     return 1
@@ -5410,6 +5664,7 @@ find_ascii_timestamp_font() {
 ensure_thumbnail_font() {
     local cand="" safe_cand="" sys_font=""
     local cache_dir="" safe_dir="" cache_font="" safe_cache_font="" tmp_font=""
+    local font_url="${SEEDER_FONT_DOWNLOAD_URL-https://github.com/lxgw/LxgwWenKai/releases/download/v1.520/LXGWWenKai-Regular.ttf}"
 
     THUMB_FONT_PATH=""
 
@@ -5422,12 +5677,14 @@ ensure_thumbnail_font() {
         fi
         safe_cand=$(safe_path "$cand")
         if is_blacklisted_font_path "$cand"; then
+            progress_ui_clear
             color_echo "33" "⚠️ SEEDER_FONT_PATH 指向不受支持的纯回退字体（缺失 ASCII），已忽略: $SEEDER_FONT_PATH" >&2
         elif [ -f "$safe_cand" ] && [ -r "$safe_cand" ] && [ -s "$safe_cand" ]; then
             THUMB_FONT_PATH="$cand"
             THUMB_FONT_FAILED="0"
             return 0
         else
+            progress_ui_clear
             color_echo "33" "⚠️ SEEDER_FONT_PATH 不可读取，已回退自动字体探测: $SEEDER_FONT_PATH" >&2
         fi
     fi
@@ -5458,18 +5715,26 @@ ensure_thumbnail_font() {
         return 1
     fi
 
+    if [ -z "$font_url" ]; then
+        THUMB_FONT_FAILED="1"
+        return 1
+    fi
+
     if [ -L "$safe_dir" ] || { [ -e "$safe_dir" ] && [ ! -d "$safe_dir" ]; }; then
         THUMB_FONT_FAILED="1"
+        progress_ui_clear
         color_echo "33" "⚠️ 字体缓存目录路径异常，已跳过下载: $cache_dir" >&2
         return 1
     fi
     if ! ( umask 077 && mkdir -p -- "$safe_dir" ) 2>/dev/null || [ ! -d "$safe_dir" ] || [ -L "$safe_dir" ]; then
         THUMB_FONT_FAILED="1"
+        progress_ui_clear
         color_echo "33" "⚠️ 无法创建字体缓存目录: $cache_dir" >&2
         return 1
     fi
     if [ -L "$safe_cache_font" ] || [ -d "$safe_cache_font" ]; then
         THUMB_FONT_FAILED="1"
+        progress_ui_clear
         color_echo "33" "⚠️ 字体缓存文件为符号链接或目录，已拒绝覆盖: $cache_font" >&2
         return 1
     fi
@@ -5480,13 +5745,15 @@ ensure_thumbnail_font() {
     }
     register_temp_path "$tmp_font" || { rm -f -- "$tmp_font"; THUMB_FONT_FAILED="1"; return 1; }
 
-    echo "正在下载持久化中文字体至缓存目录: $cache_dir ..."
+    progress_ui_clear
+    echo "正在下载持久化中文字体至缓存目录: $cache_dir ..." >&2
     if ! download_file \
-        "https://github.com/lxgw/LxgwWenKai/releases/download/v1.520/LXGWWenKai-Regular.ttf" \
+        "$font_url" \
         "$tmp_font" || [ ! -s "$tmp_font" ]; then
         remove_temp_path "$tmp_font"
         THUMB_FONT_FAILED="1"
-        color_echo "33" "⚠️ 中文字体下载失败，将使用回退方案"
+        progress_ui_clear
+        color_echo "33" "⚠️ 中文字体下载失败，将使用回退方案" >&2
         return 1
     fi
 
@@ -6656,12 +6923,87 @@ render_header_strip() {
 
     local W=0
     W=$(( (10#$target_w + 1) / 2 * 2 ))
-    local engine="" use_ascii=0 dt_font="" ass_font_name="Sans" ass_fontsdir_opt=""
+    local engine="" use_ascii=0 dt_font="" ass_font_file="" ass_font_name="Sans" ass_fontsdir_opt=""
+    local cand="" safe_cand="" queried_fam="" sys_has_cjk=""
 
-    # 1. 决定文字渲染引擎：Level 1 libass 优先；Level 2 drawtext 回退（严禁 DroidSansFallbackFull）
+    # 1. 决定文字渲染引擎与 CJK 字体可用性（须早于 raw_records 组装，确保折行前 use_ascii 精确）：
+    #    Level 1 libass 优先；Level 2 drawtext 回退（严禁 DroidSansFallbackFull 作为单字体）
     if ffmpeg_has_filter "ass"; then
         engine="libass"
         use_ascii=0
+
+        # Case A: 用户显式指定了有效且非黑名单的 SEEDER_FONT_PATH
+        if [ -n "${SEEDER_FONT_PATH:-}" ]; then
+            if [ -e "$SEEDER_FONT_PATH" ] || [ -L "$SEEDER_FONT_PATH" ]; then
+                cand="$SEEDER_FONT_PATH"
+            else
+                cand=$(expand_tilde_path "$SEEDER_FONT_PATH")
+            fi
+            safe_cand=$(safe_path "$cand")
+            if ! is_blacklisted_font_path "$cand" && [ -f "$safe_cand" ] && [ -r "$safe_cand" ] && [ -s "$safe_cand" ]; then
+                ass_font_file="$cand"
+            fi
+        fi
+
+        # Case B / C: 未采用自定义字体时，检查系统是否已有中文字体；无则复用/缓存 LXGWWenKai-Regular.ttf
+        if [ -z "$ass_font_file" ]; then
+            if system_has_any_cjk_font; then
+                sys_has_cjk="1"
+                if [ -n "${SEEDER_FONT_PATH:-}" ]; then
+                    if is_blacklisted_font_path "$cand"; then
+                        progress_ui_clear
+                        color_echo "33" "⚠️ SEEDER_FONT_PATH 指向不受支持的纯回退字体（缺失 ASCII），已忽略: $SEEDER_FONT_PATH" >&2
+                    else
+                        progress_ui_clear
+                        color_echo "33" "⚠️ SEEDER_FONT_PATH 不可读取，已回退自动字体探测: $SEEDER_FONT_PATH" >&2
+                    fi
+                fi
+                ass_font_name="Sans"
+                ass_fontsdir_opt=""
+                use_ascii=0
+            else
+                sys_has_cjk="0"
+                if ensure_thumbnail_font && [ -n "$THUMB_FONT_PATH" ] && [ -s "$THUMB_FONT_PATH" ] && \
+                    ! is_blacklisted_font_path "$THUMB_FONT_PATH"; then
+                    ass_font_file="$THUMB_FONT_PATH"
+                    use_ascii=0
+                else
+                    use_ascii=1
+                    if [ "${HEADER_ASCII_WARNED:-0}" != "1" ]; then
+                        HEADER_ASCII_WARNED="1"
+                        progress_ui_clear
+                        color_echo "33" "⚠️ 未检测到系统中文字体且无法获取缓存字体，顶部信息栏已自动切换为英文 ASCII 标签（避免中文方框乱码）。可安装系统字体（如 sudo apt install -y fonts-wqy-zenhei 或 fonts-noto-cjk），或联网运行一次以自动缓存 LXGWWenKai-Regular.ttf。" >&2
+                    fi
+                fi
+            fi
+        fi
+
+        # 若指定/缓存了独立字体文件，解析其字族名并注入 :fontsdir=.；无法解析时无缝回退 drawtext 或 ASCII
+        if [ -n "$ass_font_file" ]; then
+            queried_fam=$(resolve_font_family_name "$ass_font_file" "$ass_font_file" 2>/dev/null || true)
+            if [ -n "$queried_fam" ]; then
+                ass_font_name="$queried_fam"
+                ass_fontsdir_opt=":fontsdir=."
+                use_ascii=0
+            elif ffmpeg_has_filter "drawtext"; then
+                engine="drawtext"
+                dt_font="$ass_font_file"
+                ass_font_file=""
+                use_ascii=0
+            else
+                ass_font_file=""
+                ass_font_name="Sans"
+                ass_fontsdir_opt=""
+                if [ "$sys_has_cjk" = "0" ] || { [ -z "$sys_has_cjk" ] && ! system_has_any_cjk_font; }; then
+                    use_ascii=1
+                    if [ "${HEADER_ASCII_WARNED:-0}" != "1" ]; then
+                        HEADER_ASCII_WARNED="1"
+                        progress_ui_clear
+                        color_echo "33" "⚠️ 无法解析字体字族且缺少系统中文字体与 drawtext 滤镜，顶部信息栏已自动切换为英文 ASCII 标签。可安装系统字体（如 sudo apt install -y fonts-wqy-zenhei 或 fonts-noto-cjk），或联网运行一次以自动缓存 LXGWWenKai-Regular.ttf。" >&2
+                    fi
+                fi
+            fi
+        fi
     elif ffmpeg_has_filter "drawtext"; then
         engine="drawtext"
         if ensure_thumbnail_font && [ -n "$THUMB_FONT_PATH" ] && [ -s "$THUMB_FONT_PATH" ] && \
@@ -6670,7 +7012,11 @@ render_header_strip() {
             use_ascii=0
         else
             use_ascii=1
-            color_echo "33" "⚠️ 未找到完整 CJK+ASCII 字体，drawtext 回退模式已切换为英文 ASCII 标签"
+            if [ "${HEADER_ASCII_WARNED:-0}" != "1" ]; then
+                HEADER_ASCII_WARNED="1"
+                progress_ui_clear
+                color_echo "33" "⚠️ 未找到完整 CJK+ASCII 字体，顶部信息栏（drawtext 回退模式）已自动切换为英文 ASCII 标签。可安装系统字体（如 sudo apt install -y fonts-wqy-zenhei 或 fonts-noto-cjk），或联网运行一次以自动缓存 LXGWWenKai-Regular.ttf。" >&2
+            fi
             dt_font=$(find_ascii_timestamp_font 2>/dev/null || true)
             if [ -n "$dt_font" ] && is_blacklisted_font_path "$dt_font"; then
                 dt_font=""
@@ -7014,27 +7360,21 @@ render_header_strip() {
     fi
 
     # 4. 在隔离沙盒 temp_dir 内执行 FFmpeg 渲染（全相对 ASCII 文件名 + -nostdin + </dev/null）
-    local render_rc=0
+    local render_rc=0 font_ext="ttf" lower_ff="" safe_ff=""
     if [ "$engine" = "libass" ]; then
-        # 若用户显式设置了 SEEDER_FONT_PATH 且有效，注入 fontsdir 优先使用该字体
-        if [ -n "${SEEDER_FONT_PATH:-}" ]; then
-            local custom_f="" safe_cf="" queried_fam=""
-            if [ -e "$SEEDER_FONT_PATH" ] || [ -L "$SEEDER_FONT_PATH" ]; then
-                custom_f="$SEEDER_FONT_PATH"
-            else
-                custom_f=$(expand_tilde_path "$SEEDER_FONT_PATH")
-            fi
-            safe_cf=$(safe_path "$custom_f")
-            if [ -f "$safe_cf" ] && [ -r "$safe_cf" ] && [ -s "$safe_cf" ] && ! is_blacklisted_font_path "$custom_f"; then
-                if cp -- "$safe_cf" "$hdr_dir/custom_font.ttf" 2>/dev/null && [ -s "$hdr_dir/custom_font.ttf" ]; then
-                    if command -v fc-query &>/dev/null; then
-                        queried_fam=$(fc-query --format='%{family[0]}' "$hdr_dir/custom_font.ttf" 2>/dev/null || true)
-                    fi
-                    if [ -n "$queried_fam" ]; then
-                        ass_font_name="$queried_fam"
-                        ass_fontsdir_opt=":fontsdir=."
-                    fi
-                fi
+        # 若选用独立字体（SEEDER_FONT_PATH 或 XDG 缓存字体），保留原扩展名拷入沙盒以供 libass :fontsdir=. 扫描
+        if [ -n "$ass_font_file" ] && [ -n "$ass_fontsdir_opt" ]; then
+            safe_ff=$(safe_path "$ass_font_file")
+            lower_ff=$(to_lower "$ass_font_file")
+            case "$lower_ff" in
+                *.otf) font_ext="otf" ;;
+                *.ttc) font_ext="ttc" ;;
+                *.otc) font_ext="otc" ;;
+                *) font_ext="ttf" ;;
+            esac
+            if ! cp -- "$safe_ff" "$hdr_dir/header_font.${font_ext}" 2>/dev/null || [ ! -s "$hdr_dir/header_font.${font_ext}" ]; then
+                ass_font_name="Sans"
+                ass_fontsdir_opt=""
             fi
         fi
 
@@ -7083,20 +7423,28 @@ render_header_strip() {
                     -f lavfi -i "color=c=white:s=${W}x${H}:d=1" \
                     -i "logo_in.png" \
                     -filter_complex "[0:v]format=rgb24,${ass_filter}[bg];[1:v]scale=w=${logo_max_w}:h=${logo_max_h}:force_original_aspect_ratio=decrease:flags=lanczos[lg];[bg][lg]overlay=x=W-w-${margin_x}:y=(H-h)/2:format=auto" \
-                    -frames:v 1 -update 1 "header_out.png" </dev/null) || render_rc=$?
+                    -frames:v 1 -update 1 "header_out.png" </dev/null 2>"$hdr_dir/ffmpeg.err") || render_rc=$?
         else
             (CDPATH='' cd -- "$hdr_dir" && \
                 ffmpeg -nostdin -loglevel error -y \
                     -f lavfi -i "color=c=white:s=${W}x${H}:d=1" \
                     -vf "format=rgb24,${ass_filter}" \
-                    -frames:v 1 -update 1 "header_out.png" </dev/null) || render_rc=$?
+                    -frames:v 1 -update 1 "header_out.png" </dev/null 2>"$hdr_dir/ffmpeg.err") || render_rc=$?
         fi
     else
         # Level 2 drawtext 回退（严禁 DroidSansFallbackFull；先在 max_text_x 宽白底绘制并按 (h-text_h)/2 精确居中，再 pad 至 W 物理零重叠）
         local dt_font_opt="" line_sp=4 w_line="" w_lbl="" w_val=""
         if [ -n "$dt_font" ] && ! is_blacklisted_font_path "$dt_font"; then
-            if cp -- "$(safe_path "$dt_font")" "$hdr_dir/header_font.ttf" 2>/dev/null && [ -s "$hdr_dir/header_font.ttf" ]; then
-                dt_font_opt="fontfile='header_font.ttf':"
+            safe_ff=$(safe_path "$dt_font")
+            lower_ff=$(to_lower "$dt_font")
+            case "$lower_ff" in
+                *.otf) font_ext="otf" ;;
+                *.ttc) font_ext="ttc" ;;
+                *.otc) font_ext="otc" ;;
+                *) font_ext="ttf" ;;
+            esac
+            if cp -- "$safe_ff" "$hdr_dir/header_font.${font_ext}" 2>/dev/null && [ -s "$hdr_dir/header_font.${font_ext}" ]; then
+                dt_font_opt="fontfile='header_font.${font_ext}':"
             fi
         fi
 
@@ -7130,17 +7478,20 @@ render_header_strip() {
                     -f lavfi -i "color=c=white:s=${max_text_x}x${H}:d=1" \
                     -i "logo_in.png" \
                     -filter_complex "[0:v]format=rgb24,drawtext=${dt_font_opt}textfile='header.txt':expansion=none:fontcolor=0x1A1A1A:fontsize=${font_px}:line_spacing=${line_sp}:x=${margin_x}:y=(h-text_h)/2,pad=${W}:${H}:0:0:color=white[bg];[1:v]scale=w=${logo_max_w}:h=${logo_max_h}:force_original_aspect_ratio=decrease:flags=lanczos[lg];[bg][lg]overlay=x=W-w-${margin_x}:y=(H-h)/2:format=auto" \
-                    -frames:v 1 -update 1 "header_out.png" </dev/null) || render_rc=$?
+                    -frames:v 1 -update 1 "header_out.png" </dev/null 2>"$hdr_dir/ffmpeg.err") || render_rc=$?
         else
             (CDPATH='' cd -- "$hdr_dir" && \
                 ffmpeg -nostdin -loglevel error -y \
                     -f lavfi -i "color=c=white:s=${max_text_x}x${H}:d=1" \
                     -vf "format=rgb24,drawtext=${dt_font_opt}textfile='header.txt':expansion=none:fontcolor=0x1A1A1A:fontsize=${font_px}:line_spacing=${line_sp}:x=${margin_x}:y=(h-text_h)/2,pad=${W}:${H}:0:0:color=white" \
-                    -frames:v 1 -update 1 "header_out.png" </dev/null) || render_rc=$?
+                    -frames:v 1 -update 1 "header_out.png" </dev/null 2>"$hdr_dir/ffmpeg.err") || render_rc=$?
         fi
     fi
 
     if [ "$render_rc" -ne 0 ] || [ ! -s "$hdr_dir/header_out.png" ]; then
+        if [ -s "$hdr_dir/ffmpeg.err" ] && [ "${PROGRESS_UI_SUPPRESS_LOGS:-0}" != "1" ]; then
+            cat -- "$hdr_dir/ffmpeg.err" >&2
+        fi
         remove_temp_path "$hdr_dir"
         return 1
     fi
@@ -7401,7 +7752,7 @@ generate_single_video_thumbnail() {
     fi
 
     header_h=$(compute_compact_header_height "$cell_h" 84) || header_h="$cell_h"
-    if ! render_header_strip "$grid_w" "$temp_dir/header.png" "video" "$header_h" >/dev/null 2>"$temp_dir/ffmpeg.err" || [ ! -s "$temp_dir/header.png" ]; then
+    if ! render_header_strip "$grid_w" "$temp_dir/header.png" "video" "$header_h" >/dev/null || [ ! -s "$temp_dir/header.png" ]; then
         LAST_TASK_ERROR="渲染顶部信息栏失败"
         [ "$quiet_logs" = "0" ] && color_echo "31" "✗ 渲染顶部信息栏失败: $filename"
         rm -f -- "$output_path"
@@ -7600,7 +7951,7 @@ generate_combined_thumbnails() {
 
         header_h=$(compute_compact_header_height "$tile_cell_h" 108) || header_h="$tile_cell_h"
         if ! render_header_strip "$montage_w" "$temp_dir/header.png" "combined" "$header_h" \
-            "$dir_label" "$count" "$total_size_human" "$total_bytes_comma" >/dev/null 2>"$temp_dir/ffmpeg.err" || \
+            "$dir_label" "$count" "$total_size_human" "$total_bytes_comma" >/dev/null || \
             [ ! -s "$temp_dir/header.png" ]; then
             progress_ui_record_failure "$fail_file" "$montage" "渲染合并图信息栏失败"
             THUMB_STEP_OK=0
@@ -8610,7 +8961,7 @@ generate_video_gif_grid() {
         if [ "$use_header" = "1" ]; then
             header_h=$(compute_compact_header_height "$cell_h" 84) || header_h="$cell_h"
             if [ "$header_rendered_key" != "${grid_total_w}x${header_h}" ]; then
-                if ! render_header_strip "$grid_total_w" "$temp_dir/header.png" "video" "$header_h" >/dev/null 2>"$temp_dir/ffmpeg.err" || [ ! -s "$temp_dir/header.png" ]; then
+                if ! render_header_strip "$grid_total_w" "$temp_dir/header.png" "video" "$header_h" >/dev/null || [ ! -s "$temp_dir/header.png" ]; then
                     LAST_TASK_ERROR="渲染动图拼图顶部信息栏失败"
                     progress_ui_record_failure "$fail_detail_file" "$video_file" "$LAST_TASK_ERROR"
                     if [ "${PROGRESS_UI_MANAGED:-0}" != "1" ]; then
@@ -11933,6 +12284,10 @@ show_help() {
     echo "  SEEDER_GITHUB_SHA256_URL        自定义远程 .sha256 地址（默认自动指向 GitHub Releases；设为空串 \"\" 可禁用远程拉取）"
     echo "  SEEDER_TRUSTED_UPDATE_SHA256    固定可信 SHA-256（64 位十六进制），设置后优先直接比对"
     echo "  SEEDER_SHORT_DOMAIN_URL         短域名回退镜像前缀（默认 https://si.j8.pics；设为空串 \"\" 可禁用回退）"
+    echo ""
+    echo "字体与渲染环境变量 (可选):"
+    echo "  SEEDER_FONT_PATH                手动指定顶部信息栏中文字体文件路径（支持 .ttf/.otf/.ttc）"
+    echo "  SEEDER_FONT_DOWNLOAD_URL        自定义无系统中文字体时的缓存字体 HTTPS 下载地址（默认 LXGWWenKai-Regular.ttf；设为空串 \"\" 可禁用自动下载）"
     echo ""
     echo "示例:"
     echo "  $cmd_display --install"

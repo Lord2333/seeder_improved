@@ -1,8 +1,8 @@
-# Seeder Improved 使用手册 (v1.0.9)
+# Seeder Improved 使用手册 (v1.0.10)
 
 [← 返回项目主页 (README.md)](README.md) · [短域名引导站部署指南 (web/DEPLOY.md)](web/DEPLOY.md)
 
-本手册为 **Seeder Improved v1.0.9** 的完整工程使用参考，涵盖短域名 `si.j8.pics` 一键临时启动与装完无缝切换本地、智能全局命令安装注册、跨 6 大平台一键安装依赖、FFmpeg 4.4+（含 Ubuntu 22.04 官方源 `4.4.2` 至 8.x）原生兼容、方案 B 双列三区全直达交互看板（`0-14`）、制种与作图极简实时进度条、PotPlayer 风格静态缩略图与内置矢量 Logo、GIF / WebP 动图制作、3 层防自包含制种、分卷上传、GitHub Releases 自动发布与默认失败关闭 SHA-256 安全自更新（含短域名回退），以及与 `seeder_improved.sh` 源码 100% 同步的全量 CLI 参数、配置键与环境变量参考。
+本手册为 **Seeder Improved v1.0.10** 的完整工程使用参考，涵盖短域名 `si.j8.pics` 一键临时启动与装完无缝切换本地、智能全局命令安装注册、跨 6 大平台一键安装依赖、FFmpeg 4.4+（含 Ubuntu 22.04 官方源 `4.4.2` 至 8.x）原生兼容、极简服务器无中文字体自动缓存与 ASCII 优雅降级、方案 B 双列三区全直达交互看板（`0-14`）、制种与作图极简实时进度条、PotPlayer 风格静态缩略图与内置矢量 Logo、GIF / WebP 动图制作、3 层防自包含制种、分卷上传、GitHub Releases 自动发布与默认失败关闭 SHA-256 安全自更新（含短域名回退），以及与 `seeder_improved.sh` 源码 100% 同步的全量 CLI 参数、配置键与环境变量参考。
 
 ## 文档目录
 
@@ -135,7 +135,7 @@ seeder --uninstall --purge-data
    - `7z`：压缩及分卷上传缩略图文件夹时必需（Debian/Ubuntu 由 `p7zip-full` 提供；CentOS/RHEL/Rocky/AlmaLinux/Fedora 需同时安装 `p7zip` 与 `p7zip-plugins`）
 3. **静默增强工具（纳入依赖面板与 `check_dependencies` 状态检测，缺失不告警、优雅降级）**
    - `gifsicle`：GIF 体积超限时辅助执行二次无损/微损压缩优化（`-O3 --lossy=80` / `--lossy=100`）
-   - `fc-list`：`drawtext` 回退渲染及单格时间戳字体探测时自动扫描系统完整字体（通常由 `fontconfig` 提供）
+   - `fc-list`：用于 `libass` 检测系统是否具备中文字体（`fc-list ':lang=zh'`，缺失 `fc-list` 时自动回退扫描常见系统字体目录）以及 `drawtext` 回退渲染与单格时间戳的字体扫描（通常由 `fontconfig` 提供）；若系统无中文字体且本地尚未缓存字体，`check_dependencies` 会给出非阻塞缓存提示
    - `rsvg-convert` / `inkscape` / `magick` / `convert` / `cairosvg`：可选的外部 SVG 光栅化加速器（Tier 1）；未安装时，内置默认 SVG 矢量 Logo 与兼容的纯几何 SVG 自动通过内置纯 POSIX `awk` + FFmpeg `libass` 矢量直渲引擎（Tier 2）零依赖渲染，仅当用户显式传入含 `<text>`/滤镜/渐变等复杂特性的外部 `.svg` 时需要外部工具
 
 ### 2. 一键安装依赖（主菜单 `[11]`，跨 6 大平台）
@@ -212,7 +212,7 @@ seeder
 `v1.0.7` 将交互主菜单重构为 56 列等宽 **方案 B 双列三区全直达看板**（零多余二级跳转，高频操作与系统维护全部一级直达）：
 
 - **顶部上下文状态栏（3 行高密度摘要）**：
-  - 标题栏：`Seeder Improved v1.0.9  [<启动模式>]`（`命令模式: seeder` / `脚本直启` / `在线临时启动: si.j8.pics`）
+  - 标题栏：`Seeder Improved v1.0.10  [<启动模式>]`（`命令模式: seeder` / `脚本直启` / `在线临时启动: si.j8.pics`）
   - `目标: <路径> [<目录|单文件>]`：超过 40 字符自动头部省略（`...`）；在根目录 `/` 启动时显示黄色警示并引导按 `[1]` 切换；在 `$HOME` 启动不做全盘递归扫描，秒级渲染。
   - `配置: <种子跟随目录|种子固定目录> | Tracker: <已设|未设>(<PT|BT>)`：明确区分 **`PT`**（私人种子）与 **`BT`**（公开种子），并移除了冗余的进度状态字样。
   - `环境: 依赖 [<已就绪|缺核X|缺选Y|缺核X/选Y>] | 命令 [<已安装|冲突|未安装>]`：实时反映依赖与 `seeder` 命令安装状态。
@@ -278,9 +278,13 @@ seeder
   - **合并缩略图**展示 **3 项**精简字段：**目录**（超长自动折为最多 2 行并尾部 `...` 截断）、**视频数**、**总大小**（仅人类可读单位，如 `226.4GB`）；回退英文 ASCII 标签时对应为 `Directory` / `Videos` / `Total Size`。
 - **紧凑半帧高（`0.50×`）顶部信息栏与可读最小高度下限**：三类拼图统一按单帧高度 `0.50×` 偶数对齐计算顶部白底信息栏高度，并配备可读最小高度下限且**绝不高于当前单帧高度**：静态 4×4 详图下限 `84px`（例如默认 `2048px` 目标宽 / 实际 `2042px` 16:9 下单帧 `280px` → 顶栏 `140px`，`1280px` 16:9 下单帧 `174px` → 顶栏 `88px`，`960px` 触发下限 `84px`）、合并缩略图下限 `108px`（1 列 `180px`、2 列 `136px`、3 列及以上命中下限 `108px`）、动图拼图下限 `84px` 且钳位 `<= cell_h`（体积收敛缩图时缓存键按 `${grid_total_w}x${header_h}` 自动失效并重绘顶栏）；系统根据画布宽高与最终行数（含 1 行/2 行折行标题）自动计算紧凑字号、行高并精确垂直居中排版，右侧 Logo 同步按顶栏高度约 `84%`（且上限不超过 `H - 4`，保留上下安全白边）自适应缩放并垂直居中，`libass` 与 `drawtext` 双引擎输出高度完全一致且零裁切。
 - **CJK 感知折行与防重叠**：结合右侧 Logo 占用宽度精确计算文本安全区，超长文件名（或合并图目录名）按全角/半角自动折为最多 2 行并尾部 `...` 截断（折行增加行数时自动微调字号行高维持固定顶栏高度与垂直居中；若缩字号后回退为单行，通过整数二分步进自动寻找不折行的最大合适字号，避免临界宽度文件名出现字号偏小），叠加 `libass` 裁剪边界与 `drawtext` 物理裁切，数学上杜绝文字穿透或覆盖右侧 Logo。
-- **二级文字渲染引擎与 XDG 持久字体缓存**：
-  - **Level 1（首选 `libass`）**：检测到 FFmpeg 支持 `ass` 滤镜时优先通过 `.ass` 渲染，利用 fontconfig per-glyph 回退确保中英数字与特殊符号零方框（自动安全转义 `\`、`{`、`}`）；
-  - **Level 2（回退 `drawtext`）**：无 `ass` 滤镜或设置 `SEEDER_DISABLE_ASS=1` 时自动回退至 `drawtext`，严格屏蔽缺失 ASCII 字形的 `*DroidSansFallback*`，按 `SEEDER_FONT_PATH` → 系统完整 CJK+ASCII 字体 → 持久 XDG 字体缓存 `${XDG_CACHE_HOME:-~/.cache}/seeder_improved/fonts/LXGWWenKai-Regular.ttf` 顺序加载（离线且无完整中文字体时优雅降级为英文 ASCII 标签），**绝不在 `$THUMBS_DIR` 残留 `.ttf` 字体文件**。
+- **二级文字渲染引擎、系统 CJK 字体检测与 XDG 持久字体缓存（`v1.0.10` 强化）**：
+  - **Level 1（首选 `libass`）**：检测到 FFmpeg 支持 `ass` 滤镜时优先通过 `.ass` 渲染（自动安全转义 `\`、`{`、`}`），并在组装字段与折行计算**之前**按以下优先级确定中文字体可用性，避免极简 Linux 服务器（如 Ubuntu 22.04）出现 `□□□` 方框（tofu）乱码：
+    1. 若用户显式设置了有效且非黑名单的 `SEEDER_FONT_PATH`（支持 `.ttf`/`.otf`/`.ttc`/`.otc`），优先采用该字体；
+    2. 否则调用 `system_has_any_cjk_font()` 检测系统是否已有中文字体（存在 `fc-list` 时查询 `fc-list ':lang=zh' file` 并验证可读非空，自动尊重 `FONTCONFIG_FILE`；缺失 `fc-list` 时自动扫描常见 Linux/macOS 字体目录）：系统已具备中文字体时，直接使用 `Sans` 走 fontconfig per-glyph 回退，**零额外下载**；
+    3. 系统完全缺少中文字体时，自动复用或原子单次下载持久化字体 `${XDG_CACHE_HOME:-~/.cache}/seeder_improved/fonts/LXGWWenKai-Regular.ttf`（可通过 `SEEDER_FONT_DOWNLOAD_URL` 自定义 HTTPS 下载源或设为空串 `""` 禁用自动下载），再经三级字族名解析（`fc-query --format='%{family[0]}\n'` → 内置 `LXGW WenKai` / `LXGW WenKai Mono` 文件名映射 → `python3` OpenType/TrueType/TTC `name` 表解析），保留原始扩展名拷入隔离沙盒并通过 `:fontsdir=.` 注入 `libass` 渲染清晰中文（若自定义字体字族无法解析且支持 `drawtext`，自动平滑回退至 `drawtext` `fontfile=`）；
+    4. 若系统无中文字体且处于离线环境（或禁用了自动下载）且无本地缓存字体，自动优雅降级为英文 ASCII 标签（`File`/`Size`/`Resolution`/`Duration` 或 `Directory`/`Videos`/`Total Size`）并向 `stderr` 输出一次性黄色提示（每次运行仅提示一次，建议安装 `fonts-wqy-zenhei` / `fonts-noto-cjk` 或联网运行一次自动缓存），彻底消除 `□□□` 方框乱码。
+  - **Level 2（回退 `drawtext`）**：无 `ass` 滤镜或设置 `SEEDER_DISABLE_ASS=1` 时自动回退至 `drawtext`，严格屏蔽缺失 ASCII 字形的 `*DroidSansFallback*`，按 `SEEDER_FONT_PATH` → 系统完整 CJK+ASCII 字体（含 Noto Sans/Serif CJK、Source Han Sans/Serif、WenQuanYi、Sarasa、LXGW WenKai 及 macOS PingFang/Hiragino Sans GB/STHeiti）→ 持久 XDG 字体缓存 `${XDG_CACHE_HOME:-~/.cache}/seeder_improved/fonts/LXGWWenKai-Regular.ttf` 顺序加载（离线且无完整中文字体时同样优雅降级为英文 ASCII 标签并输出一次性黄色提示），**绝不在 `$THUMBS_DIR` 残留 `.ttf` 等字体文件**。
 
 ### 2. 两种静态缩略图模式与目录隔离
 
@@ -441,7 +445,7 @@ seeder
 
 ### 2. 全量 CLI 参数参考表
 
-> 与 `seeder_improved.sh`（v1.0.9）`parse_arguments` 全部 55 个长选项、9 个短选项、2 个子命令及位置参数 100% 一致。
+> 与 `seeder_improved.sh`（v1.0.10）`parse_arguments` 全部 55 个长选项、9 个短选项、2 个子命令及位置参数 100% 一致。
 
 #### 目录与路径选项
 
@@ -588,7 +592,7 @@ SEEDER_TRUSTED_UPDATE_SHA256="<64位十六进制SHA256>" seeder --update
 | 系统级全局命令（可选） | `/usr/local/bin/seeder` | `0755`（或软链） | 需写权限或手工 `sudo` |
 | 可选用户自定义覆写 Logo | `${XDG_CONFIG_HOME:-${HOME}/.config}/seeder_improved/logo.png` | 用户自管 | **可选**；脚本绝不自动创建或写入，未放置时默认启用内置 SVG 矢量 Logo |
 | 配置缓存文件 | `${XDG_CACHE_HOME:-${HOME}/.cache}/seeder_improved/config.conf` | 目录 `0700`，文件 `0600` | 拒绝软链与非当前属主/组可写 |
-| 持久中文字体缓存 | `${XDG_CACHE_HOME:-${HOME}/.cache}/seeder_improved/fonts/LXGWWenKai-Regular.ttf` | 目录 `0700` | 按需单次下载，离线永久复用 |
+| 持久中文字体缓存 | `${XDG_CACHE_HOME:-${HOME}/.cache}/seeder_improved/fonts/LXGWWenKai-Regular.ttf` | 目录 `0700` | 无系统中文字体时按需单次下载并持久复用（`libass` `:fontsdir=.` 与 `drawtext` 共用，绝不残留至 `$THUMBS_DIR`） |
 
 ### 2. 全部 20 项持久化配置键（`config.conf`）
 
@@ -618,7 +622,7 @@ SEEDER_TRUSTED_UPDATE_SHA256="<64位十六进制SHA256>" seeder --update
 | 19 | `GIF_GRID_SPEC` | `4x4` | 动图拼图默认网格行列（`1<=R,C<=6` 且 `2<=R*C<=25`） |
 | 20 | `GIF_CLIP_SEC` | `2.0` | 动图拼图默认每格片段时长（`0.5–5.0` 秒） |
 
-### 3. 全部 17 项环境变量（`SEEDER_*` 与 `XDG_*`）
+### 3. 全部 18 项环境变量（`SEEDER_*` 与 `XDG_*`）
 
 | # | 环境变量 | 默认值 / 行为 | 说明 |
 |---|----------|---------------|------|
@@ -633,12 +637,13 @@ SEEDER_TRUSTED_UPDATE_SHA256="<64位十六进制SHA256>" seeder --update
 | 9 | `SEEDER_UPLOAD_URL` | `https://pb.o1o.zip` | 自定义临时文件上传服务地址（必须为 `https://`） |
 | 10 | `SEEDER_ALLOW_PUBLIC_UPLOAD` | `0` | 设为 `1` 时允许非交互模式上传 `.torrent` 至公开暂存服务（等效 `--allow-public-upload`） |
 | 11 | `SEEDER_LOGO_PATH` | 未设置 | 指定拼图右侧 Logo 路径（优先级高于 `config.conf`，低于 `--logo` / `--no-logo`；支持 `builtin` / `none`） |
-| 12 | `SEEDER_FONT_PATH` | 未设置 | 高级用户显式指定完整 CJK+ASCII 字体文件（用于 Header 渲染与 `drawtext` 回退） |
-| 13 | `SEEDER_DISABLE_ASS` | `0` | 设为 `1` 时强制跳过 Header **文字**的 `libass` 滤镜并走 Level 2 `drawtext` 回退引擎（不影响内置 SVG 在有 `libass` 时的矢量直渲） |
-| 14 | `SEEDER_DISABLE_ASS_SVG` | `0` | 设为 `1` 时强制跳过内置/纯几何 SVG 的 `libass` Tier 2 矢量渲染，便于测试无 `libass` 环境下的 Tier 3 优雅降级 |
-| 15 | `XDG_BIN_HOME` | `${HOME}/.local/bin` | 自定义用户级 `--install` 默认命令安装目录（显式设置时优先于 `root` 智能默认系统级规则） |
-| 16 | `XDG_CONFIG_HOME` | `${HOME}/.config` | 自定义用户配置根目录（脚本仅只读探测可选自定义覆写 `$XDG_CONFIG_HOME/seeder_improved/logo.png`，绝不自动写入 Logo 文件） |
-| 17 | `XDG_CACHE_HOME` | `${HOME}/.cache` | 自定义缓存根目录（配置文件与持久字体分别位于 `$XDG_CACHE_HOME/seeder_improved/config.conf` 与 `fonts/`） |
+| 12 | `SEEDER_FONT_PATH` | 未设置 | 手动指定顶部信息栏完整 CJK+ASCII 字体文件路径（支持 `.ttf`/`.otf`/`.ttc`/`.otc`，同时生效于 `libass` `:fontsdir=.` 与 `drawtext` 回退；严格拒绝缺失 ASCII 的 `*DroidSansFallback*`） |
+| 13 | `SEEDER_FONT_DOWNLOAD_URL` | `https://github.com/lxgw/LxgwWenKai/releases/download/v1.520/LXGWWenKai-Regular.ttf` | 自定义无系统中文字体时的缓存字体 HTTPS 下载地址（必须为 `https://`，仅在系统无中文字体且 XDG 缓存未命中时按需下载至 `$XDG_CACHE_HOME/seeder_improved/fonts/LXGWWenKai-Regular.ttf`）；**显式设为空串 `""` 可禁用自动下载**（无缓存时优雅降级为英文 ASCII 标签） |
+| 14 | `SEEDER_DISABLE_ASS` | `0` | 设为 `1` 时强制跳过 Header **文字**的 `libass` 滤镜并走 Level 2 `drawtext` 回退引擎（不影响内置 SVG 在有 `libass` 时的矢量直渲） |
+| 15 | `SEEDER_DISABLE_ASS_SVG` | `0` | 设为 `1` 时强制跳过内置/纯几何 SVG 的 `libass` Tier 2 矢量渲染，便于测试无 `libass` 环境下的 Tier 3 优雅降级 |
+| 16 | `XDG_BIN_HOME` | `${HOME}/.local/bin` | 自定义用户级 `--install` 默认命令安装目录（显式设置时优先于 `root` 智能默认系统级规则） |
+| 17 | `XDG_CONFIG_HOME` | `${HOME}/.config` | 自定义用户配置根目录（脚本仅只读探测可选自定义覆写 `$XDG_CONFIG_HOME/seeder_improved/logo.png`，绝不自动写入 Logo 文件） |
+| 18 | `XDG_CACHE_HOME` | `${HOME}/.cache` | 自定义缓存根目录（配置文件与持久字体分别位于 `$XDG_CACHE_HOME/seeder_improved/config.conf` 与 `fonts/`） |
 
 > 附注：
 > - 内部交接与测试辅助变量：`SEEDER_CLEANUP_EPHEMERAL_DIR` 为在线临时启动 `exec` 切换本地时的内部一次性清理交接变量（新进程启动后立即安全校验清理并 `unset`）；`SEEDER_PACMAN_SYNC_DIR` 默认 `/var/lib/pacman/sync`，仅用于判断 Arch `pacman` 是否需先同步索引及测试注入。
@@ -732,6 +737,11 @@ SEEDER_TRUSTED_UPDATE_SHA256="<64位十六进制SHA256>" seeder --update
     - 提示 **`ffprobe 探测参数不兼容（请检查 FFmpeg 版本）: ...`**：说明宿主机 `ffprobe` 版本过旧或参数受限，建议升级至 FFmpeg 4.4+；
     - 提示 **`无法读取有效视频流（可能损坏或纯音频）`**（无附加探测错误）：通常为合法的纯音频文件（不含视频流）；
     - 提示 **`无法读取有效视频流（可能损坏或纯音频）: <具体报错>`**：通常为损坏或封装异常的媒体文件，可根据冒号后的 `ffprobe` 诊断信息进一步定位。
+12. **极简 Linux 服务器（如 Ubuntu 22.04）未安装中文字体时，顶部信息栏会显示 `□□□` 方框或降级成英文标签？**
+    `v1.0.10` 起，`libass` 渲染前会先检测系统是否具备中文字体（优先 `fc-list ':lang=zh'`，无 `fc-list` 时扫描常见字体目录）：
+    - **已装有系统中文字体**：直接使用系统字体零下载渲染中文；
+    - **无系统中文字体且可联网**：自动单次下载并持久化缓存 `LXGWWenKai-Regular.ttf` 至 `${XDG_CACHE_HOME:-~/.cache}/seeder_improved/fonts/`，随后通过 `libass` `:fontsdir=.` 渲染清晰中文（后续离线也可永久复用，且绝不在 `$THUMBS_DIR` 残留字体文件）；若网络需走镜像可配置 `SEEDER_FONT_DOWNLOAD_URL`；
+    - **无系统中文字体且完全离线（或设置 `SEEDER_FONT_DOWNLOAD_URL=""`）**：自动优雅降级为英文 ASCII 标签（`File` / `Size` / `Resolution` / `Duration`）并输出一次性黄色提示，避免渲染 `□□□` 乱码；如需恢复中文显示，可安装系统字体（如 `sudo apt install -y fonts-wqy-zenhei` 或 `fonts-noto-cjk`）、联网运行一次完成字体缓存，或通过 `SEEDER_FONT_PATH=/path/to/font.ttf` 手动指定本地中文字体。
 
 ---
 

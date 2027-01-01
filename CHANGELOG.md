@@ -8,6 +8,33 @@
 
 ---
 
+## [1.0.10] - 2027-01-01
+
+### 修复
+
+- **修复极简 Linux 服务器（如 Ubuntu 22.04 无系统中文字体）下 `libass` 顶部信息栏中文标签显示 `□□□` 方框乱码**：
+  - `render_header_strip()` 将中文字体可用性判定提前至 `raw_records` 组装与折行排版之前，修复 `libass` 路径过去固定采用 `Sans` 且未检查系统 CJK 字体或调用 `ensure_thumbnail_font()` 导致无中文字体环境出现 `□□□`（tofu）方框的问题。
+  - 新增 `system_has_any_cjk_font()`：存在 `fc-list` 时查询 `fc-list ':lang=zh' file` 并验证可读非空字体文件（自动尊重 `FONTCONFIG_FILE`）；缺失 `fc-list` 时自动扫描常见 Linux/macOS 字体目录。系统已有中文字体时零下载直出；缺失时自动复用或原子单次下载持久化字体 `${XDG_CACHE_HOME:-~/.cache}/seeder_improved/fonts/LXGWWenKai-Regular.ttf`，保留原始扩展名（`.ttf`/`.otf`/`.ttc`/`.otc`）拷入隔离沙盒为 `header_font.<ext>` 并通过 `:fontsdir=.` 注入 `libass` 渲染清晰中文，绝不在 `$THUMBS_DIR` 残留字体文件。
+  - 新增三级字族名解析函数 `resolve_font_family_name()`：优先使用 `fc-query --format='%{family[0]}\n'`（兼容 `.ttc` 多面字体），缺失时通过内置文件名映射识别 `LXGW WenKai` / `LXGW WenKai Mono`（零外部工具依赖），并支持 `python3` 解析 OpenType/TrueType/TTC `name` 表（优先 `nameID 16`，回退 `nameID 1`）与 ASS 逗号/换行清理；若自定义字体字族仍无法解析且支持 `drawtext` 滤镜，自动平滑回退至 `drawtext`（`fontfile=`）。
+  - **离线无中文字体优雅降级为英文 ASCII 标签**：当系统无中文字体且离线/禁用自动下载导致无法获取缓存字体时，自动切换为英文 ASCII 标签（`File` / `Size` / `Resolution` / `Duration` 或 `Directory` / `Videos` / `Total Size`）彻底杜绝 `□□□` 乱码，并通过全局标记 `HEADER_ASCII_WARNED` 确保每次运行仅向 `stderr` 输出一次黄色提示（建议安装 `fonts-wqy-zenhei` / `fonts-noto-cjk` 或联网运行一次自动缓存）。
+- **修复渲染告警被调用方吞噬与字体下载提示污染标准输出**：
+  - 移除静态 4×4 详图、合并缩略图与动图拼图 3 处 `render_header_strip()` 调用上的外部 `2>"$temp_dir/ffmpeg.err"` 重定向，改为在 `render_header_strip()` 内部按 `ffmpeg` 子命令捕获错误并仅在失败时输出；`ensure_thumbnail_font()` 的下载及异常提示统一配合 `progress_ui_clear` 输出至 `stderr`，避免污染 `stdout`。
+
+### 变更与改进
+
+- **新增 `SEEDER_FONT_DOWNLOAD_URL` 环境变量与扩展系统字体探测**：
+  - `ensure_thumbnail_font()` 新增 `SEEDER_FONT_DOWNLOAD_URL` 覆盖支持（默认指向 `LXGWWenKai-Regular.ttf` v1.520 官方 Release，显式设为空串 `""` 可禁用自动下载）。
+  - 扩展 `find_system_cjk_ascii_font()` 系统完整字体匹配列表，新增 `*notoserifcjk*`、`*sourcehanserif*`、`*pingfang*`、`*hiraginosansgb*`、`*stheiti*`（同时严格保持 `*DroidSansFallback*` 在 `drawtext` 单字体黑名单中）。
+- **补齐依赖检查中文字体提示与帮助文案**：
+  - `check_dependencies()` 在未检测到系统中文字体且尚无本地字体缓存时输出非阻塞提示；`show_help()` 新增「字体与渲染环境变量」段落说明 `SEEDER_FONT_PATH` 与 `SEEDER_FONT_DOWNLOAD_URL`。
+
+### 文档与测试
+
+- **版本号升级与文档同步**：升级脚本版本号 `SCRIPT_VERSION` 至 `1.0.10`，同步更新 [README.md](README.md)、[USAGE.md](USAGE.md)（补充 `libass` 中文字体检测与 `:fontsdir=.` 自动加载机制、离线 ASCII 降级 FAQ 及全部 18 项环境变量表）与本变更日志。
+- **新增 v1.0.10 零中文字体 `libass` 渲染回归测试**：新增 `tests/test_v110_cjk_font_libass.sh` 回归测试套件，基于最小化 `FONTCONFIG_FILE`（仅含 `DejaVuSans.ttf`）模拟极简 Linux 服务器，覆盖系统字体零下载快路径、`libass :fontsdir=.` 字体缓存与复用、无 `fc-query` 字族解析、离线 ASCII 降级与一次性告警以及 `SEEDER_FONT_PATH` 边界验证。
+
+---
+
 ## [1.0.9] - 2027-01-01
 
 ### 新增

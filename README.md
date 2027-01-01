@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <strong>兼容 Bash 3.2+ 的命令行 PT 做种与媒体预览工具（v1.0.9）</strong><br>
+  <strong>兼容 Bash 3.2+ 的命令行 PT 做种与媒体预览工具（v1.0.10）</strong><br>
   短域名 <code>si.j8.pics</code> 一行即开即用，集成智能制种、PotPlayer 风格缩略图、单段与 4×4 动图（GIF / WebP）、一键装依赖与极简实时进度条
 </p>
 
@@ -85,7 +85,7 @@ seeder --update
 
 - **核心必需**：`ffmpeg`、`ffprobe`（通常随 `ffmpeg` 提供；全面兼容 **FFmpeg 4.4+ 至 8.x**，含 Ubuntu 22.04 官方源 `ffmpeg`/`ffprobe 4.4.2`）、`mktorrent`
 - **常用可选**：`mediainfo`（媒体信息）、`curl`（上传 / 在线更新 / 首次字体缓存）、`7z`（缩略图压缩与分卷上传）
-- **静默增强**：`gifsicle`（GIF 超限二次压缩）、`fc-list`（字体扫描）、`rsvg-convert` / `inkscape` / `magick` / `cairosvg`（复杂外部 SVG 光栅化）
+- **静默增强**：`gifsicle`（GIF 超限二次压缩）、`fc-list`（中文字体检测与字体扫描）、`rsvg-convert` / `inkscape` / `magick` / `cairosvg`（复杂外部 SVG 光栅化）
 
 一键安装流程与各系统（Debian/Ubuntu、CentOS/RHEL/Fedora、Arch Linux、Alpine、macOS）手动命令请参阅 **[USAGE.md · 依赖说明](USAGE.md#依赖说明)**。
 
@@ -103,12 +103,13 @@ seeder --update
 | 3 层防自包含、单文件种子结构与 `mktorrent 1.1` 分片范围 | [种子生成与防自包含](USAGE.md#种子生成与防自包含) |
 | 25 MiB 自动分卷上传、Passkey 防护、GitHub Releases SHA-256 自动校验自更新与自动发布 | [文件上传与在线自更新](USAGE.md#文件上传与在线自更新) |
 | 7 步执行流水线、全量 CLI 参数表与多场景命令示例 | [命令行完整参考](USAGE.md#命令行完整参考) |
-| XDG 目录规范、全部 20 项持久化配置键与全部 17 项环境变量 | [配置缓存与环境变量](USAGE.md#配置缓存与环境变量) |
+| XDG 目录规范、全部 20 项持久化配置键与全部 18 项环境变量 | [配置缓存与环境变量](USAGE.md#配置缓存与环境变量) |
 | Cloudflare Workers + D1 短域名引导站零成本部署指南 | [web/DEPLOY.md](web/DEPLOY.md) |
 | 产物目录结构、安全机制与常见问题（FAQ） | [目录结构](USAGE.md#目录结构) · [安全机制与常见问题](USAGE.md#安全机制与常见问题) |
 
 ## 更新日志
 
+- **v1.0.10**（2027-01-01）：修复 Ubuntu 22.04 等无系统中文字体的极简 Linux 服务器上 `libass` 顶部信息栏中文标签显示 `□□□` 方框（tofu）问题；渲染前新增中文字体检测（优先 `fc-list ':lang=zh'`，缺失 `fc-list` 时扫描常见字体目录），系统已有中文字体时零下载直出，缺失时自动缓存并复用 `~/.cache/seeder_improved/fonts/LXGWWenKai-Regular.ttf`（保留扩展名通过 `:fontsdir=.` 注入 `libass`，支持 `fc-query` → 内置文件名映射 → `python3` OpenType/TrueType/TTC 三级字族解析，绝不在 `$THUMBS_DIR` 残留字体），无系统字体且离线时自动优雅降级为英文 ASCII 标签并输出一次性黄色提示；新增 `SEEDER_FONT_DOWNLOAD_URL` 环境变量（支持自定义 HTTPS 字体地址或设 `""` 禁用自动下载）与依赖检查非阻塞中文字体提示。
 - **v1.0.9**（2027-01-01）：新增 GitHub Actions 自动发布流水线（`.github/workflows/release.yml`），推送 `v*` 标签或手动触发自动校验语法与 `SCRIPT_VERSION`、生成 `seeder_improved.sh.sha256` 并发布 GitHub Release；`--update` 默认更新源切换为 GitHub Releases 最新产物并自动启用失败关闭的 SHA-256 完整性校验（官方升级不再触发「未提供远程 SHA-256」二次确认），底层 `curl` 强制 `--proto-redir '=https'` 防止重定向降级，支持自定义 `SEEDER_GITHUB_RAW_URL` 自动清空上游 `.sha256`、显式 `SEEDER_GITHUB_SHA256_URL=""` 禁用远程拉取及短域名 `.sha256` 回退校验。
 - **v1.0.8**（2027-01-01）：修复 FFmpeg 4.x（如 Ubuntu 22.04 官方源 `ffmpeg`/`ffprobe 4.4.2`）下 `get_video_info()` 主视频流探测不兼容问题，改用全版本通用的 `-show_streams` 单次探测（兼容 FFmpeg 4.4+ 至 8.x），彻底解决动图拼图误报视频损坏与静态 4×4 详图分辨率退化为 `Unknown`；新增 `ffprobe` 选项/版本不兼容错误透出诊断，精准区分环境不兼容、纯音频与损坏文件；优化目录设置页及同类路径展示行（路径与括号/状态标点清晰隔离），消除 SSH 终端路径高亮连带着色。
 - **v1.0.7**（2027-01-01）：交互主菜单重构为方案 B 56 列双列三区全直达看板（`0-14`，顶部状态栏精简为 `Tracker: 已设/未设(PT/BT)` 并展示环境徽标）；新增跨 6 大平台（`apt-get`/`dnf`/`yum`/`pacman`/`apk`/`brew`）一键安装依赖（必要/全部两档、显式提权确认与逐包回退）；升级全局命令安装体验（`root` 智能默认系统级、非 `root` 缺 `PATH` 确认写 rc、双安装清晰呈现、在线临时启动装完支持无缝 `exec` 切换本地并自动回收 `/tmp` 沙盒）；新增制种与作图 2 行原地实时进度条与结束汇总 `成功 X 个  失败 Y 个`（有失败按 `d` 查看明细，非 TTY 零 ANSI 不阻塞）。
