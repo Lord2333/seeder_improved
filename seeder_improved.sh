@@ -11,7 +11,7 @@ SEEDER_INVOKED_CMD="$SCRIPT_INVOKED_PATH"
 # ========================================
 # 版本信息
 # ========================================
-SCRIPT_VERSION="1.0.7"
+SCRIPT_VERSION="1.0.8"
 SCRIPT_APP_ID="seeder_improved"
 SEEDER_GITHUB_RAW_URL_CUSTOM="0"
 if [ -n "${SEEDER_GITHUB_RAW_URL:-}" ]; then
@@ -1978,7 +1978,7 @@ format_logo_status_brief() {
     fi
 
     if [ "$explicit" = "1" ]; then
-        printf '未找到 (%s)\n' "$cand"
+        printf '未找到 ( %s )\n' "$cand"
     else
         printf '内置矢量 Logo (SVG)\n'
     fi
@@ -2324,7 +2324,7 @@ configure_header_logo_settings() {
         if [ -n "$cfg_dir" ]; then
             default_logo="${cfg_dir}/logo.png"
             if [ -f "$(safe_path "$default_logo")" ] && [ -r "$(safe_path "$default_logo")" ] && [ -s "$(safe_path "$default_logo")" ]; then
-                default_logo_state="已放置 ($default_logo，优先于内置矢量 SVG)"
+                default_logo_state="已放置 ( $default_logo ，优先于内置矢量 SVG )"
             else
                 default_logo_state="未放置（自动启用内置矢量 SVG，不向系统写入 Logo 文件）"
             fi
@@ -2389,7 +2389,7 @@ configure_header_logo_settings() {
                     fi
                     safe_cand=$(safe_path "$expanded")
                     if [ ! -f "$safe_cand" ] || [ ! -r "$safe_cand" ]; then
-                        color_echo "33" "⚠️ 提示: 当前无法读取该文件（$expanded），生成拼图时若仍不可用将自动降级为无 Logo 模式"
+                        color_echo "33" "⚠️ 提示: 当前无法读取该文件（ $expanded ），生成拼图时若仍不可用将自动降级为无 Logo 模式"
                     fi
                     LOGO_PATH="$expanded"
                     CLI_LOGO_PATH=""
@@ -2836,10 +2836,10 @@ choose_dir() {
     echo "====== 切换任务目录 / 设置路径 ======"
     echo "当前任务目录: ${SRC_DIR:-未设置} [$kind_label]"
     echo "当前终端目录: $cur_pwd"
-    echo "当前种子输出: ${TORRENT_DIR:-未设置}（${torrent_mode_label}）"
+    echo "当前种子输出: ${TORRENT_DIR:-未设置} （${torrent_mode_label}）"
     show_separator
     echo "快捷指令:"
-    echo "  .    切换到当前终端目录 ($cur_pwd)"
+    echo "  .    切换到当前终端目录: $cur_pwd"
     echo "  ..   切换到上级目录"
     echo "  h    从最近历史目录中选择"
     echo "  v    从当前目录编号点选单个视频文件"
@@ -2924,7 +2924,7 @@ choose_dir() {
             ;;
         t)
             echo ""
-            echo "当前种子输出: ${TORRENT_DIR:-未设置}（${torrent_mode_label}）"
+            echo "当前种子输出: ${TORRENT_DIR:-未设置} （${torrent_mode_label}）"
             echo "输入目录路径设为固定输出目录，输入 auto 恢复跟随任务目录，直接回车取消"
             if ! read_path_input "请输入种子输出目录 (或 auto): "; then
                 printf '\n'
@@ -3002,7 +3002,7 @@ choose_dir() {
     color_echo "32" "✓ 任务路径已更新"
     echo "任务目录: $SRC_DIR"
     echo "源类型  : $(format_source_kind)"
-    echo "种子输出: $TORRENT_DIR（$([ "$TORRENT_DIR_MODE" = "fixed" ] && printf '固定目录' || printf '跟随任务目录')）"
+    echo "种子输出: $TORRENT_DIR （$([ "$TORRENT_DIR_MODE" = "fixed" ] && printf '固定目录' || printf '跟随任务目录')）"
     show_separator
     pause_and_continue
 }
@@ -3023,7 +3023,7 @@ set_torrent_info() {
     echo "当前 Tracker  : $([ -n "$TRACKER_URL" ] && printf '%s' "$TRACKER_URL" || printf '未设置')"
     echo "当前分片大小  : $([ -n "$PIECE_SIZE" ] && printf '%s' "$PIECE_SIZE" || printf '自动')"
     echo "当前种子类型  : $([ "$IS_PRIVATE" = "1" ] && printf 'PT (私人种子)' || printf 'BT (公开种子)')"
-    echo "种子输出目录  : ${TORRENT_DIR:-未设置}（$([ "$TORRENT_DIR_MODE" = "fixed" ] && printf '固定目录' || printf '跟随任务目录')）"
+    echo "种子输出目录  : ${TORRENT_DIR:-未设置} （$([ "$TORRENT_DIR_MODE" = "fixed" ] && printf '固定目录' || printf '跟随任务目录')）"
     echo "实时进度条    : $([ "$SHOW_PROGRESS" = "1" ] && printf '开启' || printf '关闭')"
     show_separator
 
@@ -3154,9 +3154,9 @@ show_current_settings() {
     if [ "${NO_LOGO:-0}" = "1" ]; then
         logo_detail="本次已禁用 (--no-logo)"
     elif [ -n "${CLI_LOGO_PATH:-}" ]; then
-        logo_detail="命令行指定: $CLI_LOGO_PATH（$(format_logo_status_brief)）"
+        logo_detail="命令行指定: $CLI_LOGO_PATH （$(format_logo_status_brief)）"
     elif [ -n "${SEEDER_LOGO_PATH:-}" ]; then
-        logo_detail="环境变量: $SEEDER_LOGO_PATH（$(format_logo_status_brief)）"
+        logo_detail="环境变量: $SEEDER_LOGO_PATH （$(format_logo_status_brief)）"
     elif [ -n "${LOGO_PATH:-}" ]; then
         local lower_lp=""
         lower_lp=$(to_lower "$LOGO_PATH")
@@ -3165,10 +3165,10 @@ show_current_settings() {
         elif [ "$lower_lp" = "builtin" ] || [ "$lower_lp" = "builtin:svg" ]; then
             logo_detail="强制内置: 内置矢量 Logo (SVG，临时沙盒渲染，不落盘用户目录)"
         else
-            logo_detail="自定义: $LOGO_PATH（$(format_logo_status_brief)）"
+            logo_detail="自定义: $LOGO_PATH （$(format_logo_status_brief)）"
         fi
     elif [ -n "$default_logo" ] && [ -f "$(safe_path "$default_logo")" ] && [ -r "$(safe_path "$default_logo")" ] && [ -s "$(safe_path "$default_logo")" ]; then
-        logo_detail="自定义覆盖: $default_logo（高于内置矢量 Logo）"
+        logo_detail="自定义覆盖: $default_logo （高于内置矢量 Logo）"
     else
         logo_detail="默认启用: 内置矢量 Logo (SVG，仅在临时沙盒渲染，不写入用户系统文件)"
     fi
@@ -4883,7 +4883,7 @@ ffmpeg_safe_input_path() {
 # 安全提取 ffprobe 首行单值，兼容 side_data 尾部逗号并避免 pipefail SIGPIPE
 ffprobe_first_value() {
     local raw_out
-    raw_out=$(ffprobe -v error "$@" 2>/dev/null || true)
+    raw_out=$(ffprobe -v error "$@" </dev/null 2>/dev/null || true)
     printf '%s\n' "$raw_out" | awk 'NF { gsub(/[,[:space:]]/, "", $0); print; exit }'
 }
 
@@ -5005,6 +5005,7 @@ get_video_info() {
     local duration="Unknown" duration_hms="Unknown" duration_int=""
     local total_sec=0 hours=0 minutes=0 seconds=0
     local lower_vc="" lower_ac="" rot_abs=""
+    local v_rc=0 v_err_line=""
 
     VIDEO_INFO_FILENAME=""
     VIDEO_INFO_SIZE=""
@@ -5023,6 +5024,8 @@ get_video_info() {
     VIDEO_INFO_ABITRATE=""
     VIDEO_INFO_DURATION_HMS="Unknown"
     VIDEO_INFO_DURATION_SEC=""
+    VIDEO_INFO_PROBE_ERROR=""
+    VIDEO_INFO_PROBE_COMPAT_ERROR="0"
 
     safe_vid=$(safe_path "$video_file")
     probe_path=$(ffmpeg_safe_input_path "$video_file")
@@ -5036,10 +5039,12 @@ get_video_info() {
     bytes_comma=$(format_number_commas "$size_bytes")
     size_human=$(format_size_header_human "$size_bytes")
 
-    # 探测主视频流（逐行 key=value 解析，兼容 side_data 尾逗号防 BUG-023）
+    # 探测主视频流（使用 -show_streams 兼容 FFmpeg 4.x-8.x，仅解析流头避免 4.x 参数不兼容或逐包全扫）
+    # 逐行 key=value 解析，[ -z "$var" ] 首命中保护，并兼容 side_data 尾逗号防 BUG-023
+    v_rc=0
     v_probe=$(ffprobe -v error -select_streams v:0 \
-        -show_entries stream=width,height,display_aspect_ratio,avg_frame_rate,r_frame_rate,codec_name,bit_rate,duration:stream_tags=rotate:stream_side_data=rotation \
-        -of default=noprint_wrappers=1 "$probe_path" </dev/null 2>/dev/null || true)
+        -show_streams \
+        -of default=noprint_wrappers=1 "$probe_path" </dev/null 2>&1) || v_rc=$?
     while IFS= read -r line || [ -n "$line" ]; do
         line="${line%$'\r'}"
         [[ "$line" == *=* ]] || continue
@@ -5058,6 +5063,23 @@ get_video_info() {
             TAG:rotate|rotation) [ -z "$rot" ] && rot="$val" ;;
         esac
     done <<< "$v_probe"
+
+    if [ "$v_rc" -ne 0 ] || { [ -z "$width" ] && [ -z "$height" ] && [ -n "$v_probe" ]; }; then
+        v_err_line=$(printf '%s\n' "$v_probe" | LC_ALL=C awk '
+            { gsub(/\r$/, "", $0) }
+            /^[[:space:]]*$/ { next }
+            /^[A-Za-z0-9_.:-]+=/ { next }
+            /^[0-9a-fA-F]{8}:[[:space:]]/ { next }
+            { line = $0 }
+            END { print line }
+        ')
+        if [ -n "$v_err_line" ]; then
+            VIDEO_INFO_PROBE_ERROR="$v_err_line"
+            if printf '%s\n' "$v_probe" | LC_ALL=C grep -E 'Failed to set value|Invalid argument|No match for section|Unrecognized option|Error setting option' >/dev/null 2>&1; then
+                VIDEO_INFO_PROBE_COMPAT_ERROR="1"
+            fi
+        fi
+    fi
 
     # 探测主音频流
     a_probe=$(ffprobe -v error -select_streams a:0 \
@@ -8355,8 +8377,14 @@ generate_video_gif_grid() {
     fi
     get_video_info "$video_file"
     if ! [[ "${VIDEO_INFO_WIDTH:-}" =~ ^[1-9][0-9]*$ ]] || ! [[ "${VIDEO_INFO_HEIGHT:-}" =~ ^[1-9][0-9]*$ ]]; then
-        LAST_TASK_ERROR="无法读取有效视频流（可能损坏或纯音频）"
-        [ "$quiet_logs" = "0" ] && color_echo "31" "✗ 无法读取有效视频流（可能损坏或纯音频）: $filename" >&2
+        if [ "${VIDEO_INFO_PROBE_COMPAT_ERROR:-0}" = "1" ] && [ -n "${VIDEO_INFO_PROBE_ERROR:-}" ]; then
+            LAST_TASK_ERROR="ffprobe 探测参数不兼容（请检查 FFmpeg 版本）: ${VIDEO_INFO_PROBE_ERROR}"
+        elif [ -n "${VIDEO_INFO_PROBE_ERROR:-}" ]; then
+            LAST_TASK_ERROR="无法读取有效视频流（可能损坏或纯音频）: ${VIDEO_INFO_PROBE_ERROR}"
+        else
+            LAST_TASK_ERROR="无法读取有效视频流（可能损坏或纯音频）"
+        fi
+        [ "$quiet_logs" = "0" ] && color_echo "31" "✗ ${LAST_TASK_ERROR}: $filename" >&2
         return 1
     fi
 
@@ -10088,7 +10116,7 @@ check_update() {
                             color_echo "33" "远程脚本未提供可验证的SHA-256。"
                             local unsafe_update="" parsed_unsafe="" confirm_prompt=""
                             if [ -n "$installed_target" ]; then
-                                confirm_prompt="仍要在备份后覆盖已安装脚本 (${installed_target}) 吗？(y/n): "
+                                confirm_prompt="仍要在备份后覆盖已安装脚本 ( ${installed_target} ) 吗？(y/n): "
                             else
                                 confirm_prompt="仍要在备份后覆盖当前脚本吗？(y/n): "
                             fi
@@ -10478,7 +10506,7 @@ detect_install_status() {
         user_desc="用户级（复制）: $INSTALL_STATUS_USER_PATH"
     elif [ "$INSTALL_STATUS_USER_STATE" = "symlink" ]; then
         link_dest=$(readlink "$INSTALL_STATUS_USER_PATH" 2>/dev/null || printf '?')
-        user_desc="用户级（软链 -> $link_dest）: $INSTALL_STATUS_USER_PATH"
+        user_desc="用户级（软链 -> $link_dest ）: $INSTALL_STATUS_USER_PATH"
     elif [ "$INSTALL_STATUS_USER_STATE" = "foreign" ]; then
         user_desc="用户级冲突（第三方文件）: $INSTALL_STATUS_USER_PATH"
     fi
@@ -10487,7 +10515,7 @@ detect_install_status() {
         sys_desc="系统级（复制）: $INSTALL_STATUS_SYSTEM_PATH"
     elif [ "$INSTALL_STATUS_SYSTEM_STATE" = "symlink" ]; then
         link_dest=$(readlink "$INSTALL_STATUS_SYSTEM_PATH" 2>/dev/null || printf '?')
-        sys_desc="系统级（软链 -> $link_dest）: $INSTALL_STATUS_SYSTEM_PATH"
+        sys_desc="系统级（软链 -> $link_dest ）: $INSTALL_STATUS_SYSTEM_PATH"
     elif [ "$INSTALL_STATUS_SYSTEM_STATE" = "foreign" ]; then
         sys_desc="系统级冲突（第三方文件）: $INSTALL_STATUS_SYSTEM_PATH"
     fi
@@ -10610,7 +10638,7 @@ offer_add_dir_to_shell_rc() {
     [ "${INTERACTIVE_MODE:-0}" = "1" ] && [ "${AUTO_YES:-0}" != "1" ] || return 0
 
     if is_root_user && [ -n "${HOME:-}" ] && [ "$install_dir" = "${HOME%/}/.local/bin" ]; then
-        color_echo "33" "提示: 当前为 root 账号，推荐改用系统级安装 (/usr/local/bin/${cmd_name})，无需手动修改 PATH。"
+        color_echo "33" "提示: 当前为 root 账号，推荐改用系统级安装 ( /usr/local/bin/${cmd_name} )，无需手动修改 PATH。"
     fi
 
     resolve_shell_rc_file "$install_dir" || return 0
@@ -10695,7 +10723,7 @@ print_path_setup_hint() {
     color_echo "33" "⚠️ 目录 $install_dir 尚未加入您的 PATH 环境变量"
     case "$shell_name" in
         bash)
-            echo "请将以下配置添加到 ~/.bashrc（macOS 登录 Shell 可添加至 ~/.bash_profile）:"
+            echo "请将以下配置添加到 ~/.bashrc （macOS 登录 Shell 可添加至 ~/.bash_profile ）:"
             echo "  export PATH=\"${install_dir}:\$PATH\""
             echo "执行以下命令立即生效:"
             echo "  source ~/.bashrc"
@@ -10711,7 +10739,7 @@ print_path_setup_hint() {
             echo "  fish_add_path \"${install_dir}\""
             ;;
         *)
-            echo "请将以下配置添加到 ~/.profile（或当前 Shell 配置文件）:"
+            echo "请将以下配置添加到 ~/.profile （或当前 Shell 配置文件）:"
             echo "  export PATH=\"${install_dir}:\$PATH\""
             ;;
     esac
@@ -10868,7 +10896,7 @@ install_command() {
     LAST_INSTALLED_TARGET_PATH="$target_path"
     color_echo "32" "✓ 全局命令安装成功: $target_path"
     if [ "$mode" = "symlink" ]; then
-        echo "安装模式: 软链模式（$target_path -> $src_script）"
+        echo "安装模式: 软链模式（ $target_path -> $src_script ）"
     else
         echo "安装模式: 复制模式（0755，独立副本，原下载脚本移动或删除不影响运行）"
     fi
@@ -11007,7 +11035,7 @@ offer_switch_after_ephemeral_install() {
     [ -n "$target_path" ] && [ -f "$(safe_path "$target_path")" ] && [ -x "$(safe_path "$target_path")" ] || return 0
 
     echo ""
-    if ! IFS= read -rp "是否立即切换运行本地已安装的 seeder (${target_path})？(Y/n，默认y): " switch_in; then
+    if ! IFS= read -rp "是否立即切换运行本地已安装的 seeder ( ${target_path} )？(Y/n，默认y): " switch_in; then
         printf '\n'
         return 0
     fi
@@ -11043,16 +11071,16 @@ manage_command_install_menu() {
         if [ "$SEEDER_LAUNCH_MODE" = "ephemeral" ]; then
             color_echo "33" "提示: 当前为在线临时启动，临时文件退出即毁，已隐藏软链模式，仅提供独立复制安装"
             if [ "$root_mode" = "1" ]; then
-                echo "  1. 系统级安装（复制模式: /usr/local/bin/seeder）[默认推荐: root 无需 sudo 且在 PATH 中]"
-                echo "  2. 用户级安装（复制模式: ~/.local/bin/seeder）[注意: root 默认 PATH 通常不含 ~/.local/bin]"
+                echo "  1. 系统级安装（复制模式: /usr/local/bin/seeder ）[默认推荐: root 无需 sudo 且在 PATH 中]"
+                echo "  2. 用户级安装（复制模式: ~/.local/bin/seeder ）[注意: root 默认 PATH 通常不含 ~/.local/bin]"
             else
-                echo "  1. 用户级安装（复制模式: ~/.local/bin/seeder）[默认推荐]"
-                echo "  2. 系统级安装（复制模式: /usr/local/bin/seeder，需写权限）"
+                echo "  1. 用户级安装（复制模式: ~/.local/bin/seeder ）[默认推荐]"
+                echo "  2. 系统级安装（复制模式: /usr/local/bin/seeder ，需写权限）"
             fi
             echo "  3. 卸载用户级 seeder 命令（保留配置与 Logo）"
             echo "  4. 卸载系统级 seeder 命令（保留配置与 Logo）"
             if [ -n "$installed_target" ]; then
-                echo "  5. 立即切换运行本地已安装的 seeder (${installed_target})"
+                echo "  5. 立即切换运行本地已安装的 seeder: ${installed_target}"
             fi
             echo "  0. 返回主菜单"
             show_separator
@@ -11110,15 +11138,15 @@ manage_command_install_menu() {
             esac
         else
             if [ "$root_mode" = "1" ]; then
-                echo "  1. 系统级安装（复制模式: /usr/local/bin/seeder）[默认推荐: root 无需 sudo 且在 PATH 中]"
-                echo "  2. 系统级安装（软链模式: /usr/local/bin/seeder）"
-                echo "  3. 用户级安装（复制模式: ~/.local/bin/seeder）[注意: root 默认 PATH 通常不含 ~/.local/bin]"
-                echo "  4. 用户级安装（软链模式，适合仓库开发: ~/.local/bin/seeder）"
+                echo "  1. 系统级安装（复制模式: /usr/local/bin/seeder ）[默认推荐: root 无需 sudo 且在 PATH 中]"
+                echo "  2. 系统级安装（软链模式: /usr/local/bin/seeder ）"
+                echo "  3. 用户级安装（复制模式: ~/.local/bin/seeder ）[注意: root 默认 PATH 通常不含 ~/.local/bin]"
+                echo "  4. 用户级安装（软链模式，适合仓库开发: ~/.local/bin/seeder ）"
             else
-                echo "  1. 用户级安装（复制模式: ~/.local/bin/seeder）[默认推荐]"
-                echo "  2. 用户级安装（软链模式，适合仓库开发: ~/.local/bin/seeder）"
-                echo "  3. 系统级安装（复制模式: /usr/local/bin/seeder，需写权限）"
-                echo "  4. 系统级安装（软链模式: /usr/local/bin/seeder，需写权限）"
+                echo "  1. 用户级安装（复制模式: ~/.local/bin/seeder ）[默认推荐]"
+                echo "  2. 用户级安装（软链模式，适合仓库开发: ~/.local/bin/seeder ）"
+                echo "  3. 系统级安装（复制模式: /usr/local/bin/seeder ，需写权限）"
+                echo "  4. 系统级安装（软链模式: /usr/local/bin/seeder ，需写权限）"
             fi
             echo "  5. 卸载用户级 seeder 命令（保留配置与 Logo）"
             echo "  6. 卸载系统级 seeder 命令（保留配置与 Logo）"
@@ -11200,7 +11228,7 @@ show_version_info() {
     fi
     echo "真实路径: $resolved_path"
     echo "脚本目录: $SCRIPT_REAL_DIR"
-    echo "命令状态: $([ -n "$cmd_path" ] && printf 'seeder 已注册 (%s)' "$cmd_path" || printf '未在 PATH 中检测到 seeder')"
+    echo "命令状态: $([ -n "$cmd_path" ] && printf 'seeder 已注册: %s' "$cmd_path" || printf '未在 PATH 中检测到 seeder')"
     echo "配置目录: $cfg_dir"
     echo "缓存目录: $cache_dir"
     echo ""

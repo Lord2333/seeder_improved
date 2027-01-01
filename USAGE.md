@@ -1,8 +1,8 @@
-# Seeder Improved 使用手册 (v1.0.7)
+# Seeder Improved 使用手册 (v1.0.8)
 
 [← 返回项目主页 (README.md)](README.md) · [短域名引导站部署指南 (web/DEPLOY.md)](web/DEPLOY.md)
 
-本手册为 **Seeder Improved v1.0.7** 的完整工程使用参考，涵盖短域名 `si.j8.pics` 一键临时启动与装完无缝切换本地、智能全局命令安装注册、跨 6 大平台一键安装依赖、方案 B 双列三区全直达交互看板（`0-14`）、制种与作图极简实时进度条、PotPlayer 风格静态缩略图与内置矢量 Logo、GIF / WebP 动图制作、3 层防自包含制种、分卷上传、安全自更新与回退，以及与 `seeder_improved.sh` 源码 100% 同步的全量 CLI 参数、配置键与环境变量参考。
+本手册为 **Seeder Improved v1.0.8** 的完整工程使用参考，涵盖短域名 `si.j8.pics` 一键临时启动与装完无缝切换本地、智能全局命令安装注册、跨 6 大平台一键安装依赖、FFmpeg 4.4+（含 Ubuntu 22.04 官方源 `4.4.2` 至 8.x）原生兼容、方案 B 双列三区全直达交互看板（`0-14`）、制种与作图极简实时进度条、PotPlayer 风格静态缩略图与内置矢量 Logo、GIF / WebP 动图制作、3 层防自包含制种、分卷上传、安全自更新与回退，以及与 `seeder_improved.sh` 源码 100% 同步的全量 CLI 参数、配置键与环境变量参考。
 
 ## 文档目录
 
@@ -114,13 +114,13 @@ seeder --uninstall --purge-data
 
 ## 依赖说明
 
-采用**三层依赖策略**，静态拼图、动图制作与顶部 Header / 内置矢量 SVG Logo 合成 100% 基于原生 `ffmpeg` + `ffprobe`，**不引入** `ImageMagick` 或 `Python Pillow` 作为强制依赖。
+采用**三层依赖策略**，静态拼图、动图制作与顶部 Header / 内置矢量 SVG Logo 合成 100% 基于原生 `ffmpeg` + `ffprobe`（**兼容 FFmpeg 4.4+ 至 8.x**，包括 Ubuntu 22.04 LTS 官方软件源内置的 `4.4.2` 及更高版本），**不引入** `ImageMagick` 或 `Python Pillow` 作为强制依赖。
 
 ### 1. 三层依赖清单
 
 1. **核心必需工具（启动检测并计入缺失，功能入口强校验）**
-   - `ffmpeg`：视频截图、Header/Logo 合成、静态拼图与 GIF / Animated WebP 动图编码
-   - `ffprobe`：视频时长、分辨率、DAR、帧率、音视频编码等流信息探测（通常随 `ffmpeg` 一并安装）
+   - `ffmpeg`：视频截图、Header/Logo 合成、静态拼图与 GIF / Animated WebP 动图编码（兼容 **FFmpeg 4.4+ 至 8.x**，含 Ubuntu 22.04 官方源 `4.4.2`）
+   - `ffprobe`：视频时长、分辨率、DAR、帧率、音视频编码与旋转信息探测（通常随 `ffmpeg` 一并安装；`v1.0.8` 起主视频流探测使用跨版本通用的 `-show_streams` 单次流头解析，全面兼容 `4.4.2` 至 `8.x`，并在探测失败时自动区分并透出 `ffprobe` 选项/版本不兼容诊断信息）
    - `mktorrent`：种子文件生成
 2. **常用可选工具（功能级按需校验，未安装不阻塞交互主菜单进入）**
    - `mediainfo`：获取最大视频详细媒体信息时必需
@@ -151,7 +151,7 @@ seeder --uninstall --purge-data
 
 支持 Ubuntu / Debian、CentOS / RHEL / Rocky Linux / AlmaLinux / Fedora、Arch Linux、Alpine Linux、macOS（兼容系统默认 Bash 3.2+）及其他常见 Linux / 类 Unix 发行版。
 
-> 注：`ffprobe` 通常随 `ffmpeg` 一并安装；`gifsicle` 与 `fontconfig`（提供 `fc-list`）为可选增强工具，可按需安装。
+> 注：`ffprobe` 通常随 `ffmpeg` 一并安装，支持 **FFmpeg 4.4+ 至 8.x**（含 Ubuntu 22.04 官方源 `4.4.2`）；`gifsicle` 与 `fontconfig`（提供 `fc-list`）为可选增强工具，可按需安装。
 
 ```bash
 # Ubuntu / Debian
@@ -205,7 +205,7 @@ seeder
 `v1.0.7` 将交互主菜单重构为 56 列等宽 **方案 B 双列三区全直达看板**（零多余二级跳转，高频操作与系统维护全部一级直达）：
 
 - **顶部上下文状态栏（3 行高密度摘要）**：
-  - 标题栏：`Seeder Improved v1.0.7  [<启动模式>]`（`命令模式: seeder` / `脚本直启` / `在线临时启动: si.j8.pics`）
+  - 标题栏：`Seeder Improved v1.0.8  [<启动模式>]`（`命令模式: seeder` / `脚本直启` / `在线临时启动: si.j8.pics`）
   - `目标: <路径> [<目录|单文件>]`：超过 40 字符自动头部省略（`...`）；在根目录 `/` 启动时显示黄色警示并引导按 `[1]` 切换；在 `$HOME` 启动不做全盘递归扫描，秒级渲染。
   - `配置: <种子跟随目录|种子固定目录> | Tracker: <已设|未设>(<PT|BT>)`：明确区分 **`PT`**（私人种子）与 **`BT`**（公开种子），并移除了冗余的进度状态字样。
   - `环境: 依赖 [<已就绪|缺核X|缺选Y|缺核X/选Y>] | 命令 [<已安装|冲突|未安装>]`：实时反映依赖与 `seeder` 命令安装状态。
@@ -240,6 +240,8 @@ seeder
 | `h` | 从最近 5 条历史任务目录中编号选择 |
 | `v` | 调用当前目录视频编号点选器锁定单个视频文件（自动跳过 `$THUMBS_DIR`；超过 30 个视频自动支持关键字过滤与分页） |
 | `t` | 单独设置固定种子输出目录，或输入 `auto` 切回跟随任务目录 |
+
+> 界面显示细节（`v1.0.8`）：目录设置页中的快捷指令 `.` 采用冒号直列格式 `切换到当前终端目录: <当前路径>`，同页 `当前种子输出: <路径> （跟随任务目录|固定目录）` 及安装/配置菜单中所有路径与后缀括号均以 ASCII 空格清晰隔离，避免带路径语法高亮的 SSH 客户端将末尾括号或状态文字连带着色。
 
 ### 4. 制种与作图极简实时进度条与失败明细查看
 
@@ -421,7 +423,7 @@ seeder
 
 ### 2. 全量 CLI 参数参考表
 
-> 与 `seeder_improved.sh`（v1.0.7）`parse_arguments` 全部 55 个长选项、9 个短选项、2 个子命令及位置参数 100% 一致。
+> 与 `seeder_improved.sh`（v1.0.8）`parse_arguments` 全部 55 个长选项、9 个短选项、2 个子命令及位置参数 100% 一致。
 
 #### 目录与路径选项
 
@@ -706,6 +708,11 @@ SEEDER_TRUSTED_UPDATE_SHA256="<64位十六进制SHA256>" seeder --update
    短域名临时启动会在 `/tmp/seeder_run.*` 创建临时副本并在退出时自动销毁，若创建软链会导致退出后立刻悬空失效；菜单 `[12]` 在临时启动下已直接隐藏软链选项，请使用默认复制模式安装，装完后可直接选择无缝 `exec` 切换运行本地 `seeder`（或执行 `bash <(curl -sL si.j8.pics) --install`）。
 10. **如何关闭在线更新的短域名镜像自动回退？**
     在执行 `--update` 时传入 `SEEDER_SHORT_DOMAIN_URL=""`（如 `SEEDER_SHORT_DOMAIN_URL="" seeder --update`），或显式指定 `SEEDER_GITHUB_RAW_URL`，脚本即仅使用指定主源而不会回退。
+11. **Ubuntu 22.04（`ffmpeg` / `ffprobe 4.4.2`）支持情况，以及动图拼图报 `ffprobe` 探测错误如何排查？**
+    `v1.0.8` 全面兼容 **FFmpeg 4.4+ 至 8.x**（包括 Ubuntu 22.04 LTS 官方软件源内置的 `4.4.2`）：主视频流探测使用跨版本通用的 `ffprobe -show_streams`（单次流头解析，不依赖 FFmpeg 5.0+ 的 `stream_side_data`，亦不会在 4.x 下触发全文件逐包扫描），可正常生成动图拼图并准确解析静态 4×4 详图分辨率与旋转元数据。同时，动图拼图失败明细（交互按 `d` 查看或非交互输出至 `stderr`）会自动区分三类探测结果：
+    - 提示 **`ffprobe 探测参数不兼容（请检查 FFmpeg 版本）: ...`**：说明宿主机 `ffprobe` 版本过旧或参数受限，建议升级至 FFmpeg 4.4+；
+    - 提示 **`无法读取有效视频流（可能损坏或纯音频）`**（无附加探测错误）：通常为合法的纯音频文件（不含视频流）；
+    - 提示 **`无法读取有效视频流（可能损坏或纯音频）: <具体报错>`**：通常为损坏或封装异常的媒体文件，可根据冒号后的 `ffprobe` 诊断信息进一步定位。
 
 ---
 

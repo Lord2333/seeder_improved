@@ -8,6 +8,33 @@
 
 ---
 
+## [1.0.8] - 2027-01-01
+
+### 修复
+
+- **修复 FFmpeg 4.x（Ubuntu 22.04 `ffprobe 4.4.2`）主视频流探测失败（`V108-BUG-001`）**：
+  - 将 `get_video_info()` 主视频流探测由 FFmpeg 5.0+ 专属的 `-show_entries ...:stream_side_data=rotation` 改为全版本通用的 `-show_streams`（单次探测仅解析容器与流头，兼容 FFmpeg 4.x–8.x，严禁使用 FFmpeg 4.x 会触发整片逐包扫描卡死的裸 `side_data` / `side_data_list`）。
+  - 完整保留全部 17 个既有 `VIDEO_INFO_*` 变量、`[ -z "$var" ]` 首次命中保护、`BUG-023` 尾逗号清理（`LC_ALL=C tr -d ', \t\r'`）及 `TAG:rotate` / Display Matrix `rotation`（`90°/-90°/270°/-270°`）宽高与 DAR 自动互换逻辑，彻底修复动图拼图 100% 误报视频损坏、静态 4×4 详图顶栏分辨率退化为 `Unknown`（竖屏/超宽屏误按 `16:9` 排版）以及选片回显分辨率缺失的问题。
+- **增强 `ffprobe` 选项与版本不兼容报错透出防御（`V108-DEF-001`）**：
+  - `get_video_info()` 新增 `VIDEO_INFO_PROBE_ERROR` 与 `VIDEO_INFO_PROBE_COMPAT_ERROR` 字段，在单次 `ffprobe` 调用中捕获非零退出码与标准错误，提取精简单行错误摘要并识别 `Failed to set value` / `Invalid argument` / `No match for section` / `Unrecognized option` / `Error setting option` 等环境不兼容特征。
+  - `generate_video_gif_grid()` 将探测异常分类写入 `LAST_TASK_ERROR`，精准区分 `ffprobe 探测参数不兼容（请检查 FFmpeg 版本）`、带具体报错原因的损坏文件以及合法纯音频无视频流文件（维持原提示 `无法读取有效视频流（可能损坏或纯音频）`）。
+- **补齐 `ffprobe_first_value()` 标准输入隔离**：为 `ffprobe_first_value()` 内的 `ffprobe` 调用补齐 `</dev/null` 重定向，确保全脚本全部 `ffprobe` / `ffmpeg` 调用在交互式终端下均不会吞噬标准输入。
+
+### 变更与改进
+
+- **优化目录设置页路径与括号防终端误染色显示（`V108-UX-001`）**：
+  - 将 `choose_dir()` 中快捷指令 `.` 由 `切换到当前终端目录 ($cur_pwd)` 调整为冒号分隔的 `切换到当前终端目录: $cur_pwd`，与上方 `当前任务目录:` / `当前终端目录:` 风格统一且路径位于行尾便于直接复制。
+  - 在同页 `当前种子输出` 路径与全角括号 `（跟随任务目录）` / `（固定目录）` 间补充 ASCII 空格，彻底消除现代 SSH 终端路径语法高亮将紧贴路径的括号与状态文字连带着色的问题（非 TTY 输出严格保持零 ANSI 转义污染）。
+- **全文件同类路径展示行一致性清理（`V108-UX-002`）**：
+  - 同步规范 `choose_dir()`（`t` 分支提示与路径更新回显）、`set_torrent_info()`、`show_current_settings()`、`format_logo_status_brief()`、`configure_header_logo_settings()`、`check_update()`、`detect_install_status()`、`offer_add_dir_to_shell_rc()`、`print_path_setup_hint()`、`install_command()`、`offer_switch_after_ephemeral_install()`、`manage_command_install_menu()` 与 `show_version_info()` 中路径紧贴括号或中文标点的展示文案，全面避免括号连带染色并保持既有命令与菜单关键字兼容。
+
+### 文档与测试
+
+- **版本号升级与文档同步（`V108-DOC-001`）**：升级脚本版本号 `SCRIPT_VERSION` 至 `1.0.8`，同步更新 [README.md](README.md)、[USAGE.md](USAGE.md) 与本变更日志，明确标注兼容 FFmpeg 4.4+（含 Ubuntu 22.04 官方源 `4.4.2`）至 FFmpeg 8.x 及相关排查与界面说明。
+- **新增 FFmpeg 4.x 兼容与目录页 UI 回归测试**：新增 `tests/test_v108_ffprobe44_and_dir_ui.sh` 回归测试套件（覆盖目录页渲染与路径括号分离、Mock `ffprobe 4.4.2` 兼容与裸 `side_data` 红线守卫、Display Matrix / `TAG:rotate` 旋转与 `BUG-023` 尾逗号、`V108-DEF-001` 三态错误诊断及性能/静态兼容检查），并同步既有测试套件的版本断言。
+
+---
+
 ## [1.0.7] - 2027-01-01
 
 ### 新增

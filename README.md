@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <strong>兼容 Bash 3.2+ 的命令行 PT 做种与媒体预览工具（v1.0.7）</strong><br>
+  <strong>兼容 Bash 3.2+ 的命令行 PT 做种与媒体预览工具（v1.0.8）</strong><br>
   短域名 <code>si.j8.pics</code> 一行即开即用，集成智能制种、PotPlayer 风格缩略图、单段与 4×4 动图（GIF / WebP）、一键装依赖与极简实时进度条
 </p>
 
@@ -77,7 +77,7 @@ seeder --update
 
 采用三层按需依赖策略，可选工具缺失不阻塞交互主菜单进入，且主菜单 `[11]` 支持跨 6 大平台（`apt-get` / `dnf` / `yum` / `pacman` / `apk` / `brew`）一键安装：
 
-- **核心必需**：`ffmpeg`、`ffprobe`（通常随 `ffmpeg` 提供）、`mktorrent`
+- **核心必需**：`ffmpeg`、`ffprobe`（通常随 `ffmpeg` 提供；全面兼容 **FFmpeg 4.4+ 至 8.x**，含 Ubuntu 22.04 官方源 `ffmpeg`/`ffprobe 4.4.2`）、`mktorrent`
 - **常用可选**：`mediainfo`（媒体信息）、`curl`（上传 / 在线更新 / 首次字体缓存）、`7z`（缩略图压缩与分卷上传）
 - **静默增强**：`gifsicle`（GIF 超限二次压缩）、`fc-list`（字体扫描）、`rsvg-convert` / `inkscape` / `magick` / `cairosvg`（复杂外部 SVG 光栅化）
 
@@ -103,6 +103,7 @@ seeder --update
 
 ## 更新日志
 
+- **v1.0.8**（2027-01-01）：修复 FFmpeg 4.x（如 Ubuntu 22.04 官方源 `ffmpeg`/`ffprobe 4.4.2`）下 `get_video_info()` 主视频流探测不兼容问题，改用全版本通用的 `-show_streams` 单次探测（兼容 FFmpeg 4.4+ 至 8.x），彻底解决动图拼图误报视频损坏与静态 4×4 详图分辨率退化为 `Unknown`；新增 `ffprobe` 选项/版本不兼容错误透出诊断，精准区分环境不兼容、纯音频与损坏文件；优化目录设置页及同类路径展示行（路径与括号/状态标点清晰隔离），消除 SSH 终端路径高亮连带着色。
 - **v1.0.7**（2027-01-01）：交互主菜单重构为方案 B 56 列双列三区全直达看板（`0-14`，顶部状态栏精简为 `Tracker: 已设/未设(PT/BT)` 并展示环境徽标）；新增跨 6 大平台（`apt-get`/`dnf`/`yum`/`pacman`/`apk`/`brew`）一键安装依赖（必要/全部两档、显式提权确认与逐包回退）；升级全局命令安装体验（`root` 智能默认系统级、非 `root` 缺 `PATH` 确认写 rc、双安装清晰呈现、在线临时启动装完支持无缝 `exec` 切换本地并自动回收 `/tmp` 沙盒）；新增制种与作图 2 行原地实时进度条与结束汇总 `成功 X 个  失败 Y 个`（有失败按 `d` 查看明细，非 TTY 零 ANSI 不阻塞）。
 - **v1.0.6**（2026-12-28）：新增 `si.j8.pics` 短域名双入口与 Cloudflare Workers + D1 零成本中文引导站（`web/`）；支持 `bash <(curl -sL si.j8.pics)` 方案 A 在线临时启动（退出自动清理 `/tmp` 零写盘，兼容 `curl | bash`）；主菜单一级提升 `5. 安装/卸载 seeder 命令`、`6. 检查更新`、`7. 显示版本信息`；新增临时启动防 `/tmp` 断链软链拦截、已安装 `seeder` 定向更新与默认 GitHub Raw 失败自动回退 `si.j8.pics/seeder_improved.sh` 镜像。
 - **v1.0.5**（2026-12-24）：新增 `--install` / `--uninstall` 全局 `seeder` 命令注册与双启动模式；默认任务目录统一为 `$PWD` 并实现种子 3 层防自包含；全新 PotPlayer 风格纯白顶部 Header（紧凑半帧高 `0.50×`）与脚本内嵌纯矢量 SVG Logo（零落盘）；新增单段动图与 4×4 动图拼图（GIF / WebP、3 轮体积收敛）及三层依赖与 XDG 解耦。
