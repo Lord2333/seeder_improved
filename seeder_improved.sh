@@ -11,7 +11,7 @@ SEEDER_INVOKED_CMD="$SCRIPT_INVOKED_PATH"
 # ========================================
 # 版本信息
 # ========================================
-SCRIPT_VERSION="1.0.10"
+SCRIPT_VERSION="1.0.11"
 SCRIPT_APP_ID="seeder_improved"
 SEEDER_GITHUB_RAW_URL_CUSTOM="0"
 if [ -n "${SEEDER_GITHUB_RAW_URL:-}" ]; then
@@ -39,6 +39,15 @@ else
 fi
 # 可选的固定可信 SHA-256（64 位十六进制）；设置后优先直接校验，不依赖远程 .sha256 文件。
 TRUSTED_UPDATE_SHA256="${SEEDER_TRUSTED_UPDATE_SHA256:-}"
+# 公开种子（BT）最佳公开 Tracker 列表配置：
+# - 显式设置非空 SEEDER_PUBLIC_TRACKER_LIST_URL 时自动禁用内置默认镜像回退；
+# - 显式设置 SEEDER_PUBLIC_TRACKER_FALLBACK_URL=""（无冒号语法区分未设置与显式空串）可禁用镜像回退。
+SEEDER_PUBLIC_TRACKER_LIST_URL_CUSTOM="0"
+if [ -n "${SEEDER_PUBLIC_TRACKER_LIST_URL:-}" ]; then
+    SEEDER_PUBLIC_TRACKER_LIST_URL_CUSTOM="1"
+fi
+PUBLIC_TRACKER_LIST_URL="${SEEDER_PUBLIC_TRACKER_LIST_URL:-https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_best.txt}"
+PUBLIC_TRACKER_FALLBACK_URL="${SEEDER_PUBLIC_TRACKER_FALLBACK_URL-https://cdn.jsdelivr.net/gh/ngosang/trackerslist@master/trackers_best.txt}"
 
 # ========================================
 # OD-01 动图默认参数常量（可由配置缓存与 CLI 覆盖）
@@ -740,12 +749,22 @@ get_file_size() {
     printf '%s\n' "$file_size"
 }
 
-# 安全 HTTPS 下载（校验协议、防选项注入、带超时、兼容 GNU/BusyBox wget 且无不安全降级）
+# 安全 HTTPS 下载（校验协议、防选项注入、带可配置超时、兼容 GNU/BusyBox wget 且无不安全降级）
+# 用法: download_file <url> <output_path> [max_time=300] [connect_timeout=15]
 download_file() {
     local url="$1"
     local output_path="$2"
-    local safe_out rc=0 wget_help=""
+    local max_time="${3:-300}"
+    local connect_timeout="${4:-15}"
+    local safe_out="" rc=0 wget_help="" wget_tries=2
     local -a wget_args=()
+
+    if ! [[ "$max_time" =~ ^[1-9][0-9]*$ ]]; then
+        max_time=300
+    fi
+    if ! [[ "$connect_timeout" =~ ^[1-9][0-9]*$ ]]; then
+        connect_timeout=15
+    fi
 
     case "$url" in
         https://*) ;;
@@ -757,7 +776,7 @@ download_file() {
     if command -v curl &>/dev/null; then
         curl --fail --location --silent --show-error \
             --proto '=https' --proto-redir '=https' --tlsv1.2 \
-            --connect-timeout 15 --max-time 300 \
+            --connect-timeout "$connect_timeout" --max-time "$max_time" \
             --output "$safe_out" -- "$url"
         rc=$?
         if [ "$rc" -ne 0 ]; then
@@ -766,6 +785,9 @@ download_file() {
         fi
         return 0
     elif command -v wget &>/dev/null; then
+        if (( 10#$max_time <= 30 )); then
+            wget_tries=1
+        fi
         wget_help=$(wget --help 2>&1 || true)
         case "$wget_help" in
             *--https-only*)
@@ -779,15 +801,15 @@ download_file() {
         esac
         case "$wget_help" in
             *--timeout*)
-                wget_args+=(--timeout=15)
+                wget_args+=("--timeout=$connect_timeout")
                 ;;
             *"-T "*)
-                wget_args+=(-T 15)
+                wget_args+=(-T "$connect_timeout")
                 ;;
         esac
         case "$wget_help" in
             *--tries*)
-                wget_args+=(--tries=2)
+                wget_args+=("--tries=$wget_tries")
                 ;;
         esac
         wget "${wget_args[@]}" -q -O "$safe_out" -- "$url"
@@ -1701,12 +1723,608 @@ calculate_auto_piece_size() {
 
 build_mktorrent_args() {
     local effective_piece_size="${1:-$PIECE_SIZE}"
-    MKTORRENT_ARGS=(-a "$TRACKER_URL")
+    local effective_tracker=""
+    if [ $# -ge 2 ]; then
+        effective_tracker="$2"
+    else
+        effective_tracker="$TRACKER_URL"
+    fi
+
+    MKTORRENT_ARGS=()
+    if [ -n "$effective_tracker" ]; then
+        MKTORRENT_ARGS+=(-a "$effective_tracker")
+    fi
     if [ -n "$effective_piece_size" ] && validate_piece_size "$effective_piece_size"; then
         MKTORRENT_ARGS+=(-l "$effective_piece_size")
     fi
     [ "$IS_PRIVATE" = "1" ] && MKTORRENT_ARGS+=(-p)
     return 0
+}
+
+# 启发式检测 Tracker URL 是否疑似包含私有 PT Passkey/鉴权参数
+is_likely_private_tracker_url() {
+    local url="${1:-}"
+    local lower_url=""
+
+    [ -n "$url" ] || return 1
+    lower_url=$(to_lower "$url")
+    case "$lower_url" in
+        *passkey=*|*authkey=*|*torrent_pass=*|*secret=*|*announce_key=*|*/passkey/*)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+# 从公开 Tracker 列表文件中解析并严格只输出第 1 条合法 udp/http/https Tracker
+parse_first_valid_public_tracker() {
+    local list_file="$1"
+    local safe_list="" line="" lower_line="" rest="" authority="" clean_ctrl=""
+    local auth_re='^[]A-Za-z0-9._:[-]+$'
+    local space_re='[[:space:]]'
+    local first_line=1
+
+    [ -n "$list_file" ] || return 1
+    safe_list=$(safe_path "$list_file")
+    [ -f "$safe_list" ] && [ -r "$safe_list" ] || return 1
+
+    while IFS= read -r line || [ -n "$line" ]; do
+        if [ "$first_line" = "1" ]; then
+            first_line=0
+            line="${line#$'\xef\xbb\xbf'}"
+        fi
+        line="${line%$'\r'}"
+        line=$(printf '%s\n' "$line" | LC_ALL=C sed 's/^[[:blank:]]*//; s/[[:blank:]]*$//')
+        [ -n "$line" ] || continue
+        case "$line" in
+            \#*) continue ;;
+            *,*) continue ;;
+        esac
+        if [ "${#line}" -gt 2048 ]; then
+            continue
+        fi
+        [[ "$line" =~ $space_re ]] && continue
+        clean_ctrl=$(printf '%s' "$line" | LC_ALL=C tr -d '\000-\037\177')
+        [ "$clean_ctrl" = "$line" ] || continue
+
+        lower_line=$(to_lower "$line")
+        case "$lower_line" in
+            udp://*)   rest="${line#??????}" ;;
+            http://*)  rest="${line#???????}" ;;
+            https://*) rest="${line#????????}" ;;
+            *) continue ;;
+        esac
+        authority="${rest%%/*}"
+        authority="${authority%%\?*}"
+        authority="${authority%%#*}"
+        [ -n "$authority" ] || continue
+        case "$authority" in
+            :*|@*|*@*) continue ;;
+        esac
+        if [[ "$authority" =~ $auth_re ]]; then
+            printf '%s\n' "$line"
+            return 0
+        fi
+    done < "$safe_list"
+    return 1
+}
+
+# 获取一条最佳公开 Tracker（必须在当前 Shell 直接调用，严禁使用 $(...) 子 Shell 捕获！）
+# 输出全局变量:
+#   FETCHED_PUBLIC_TRACKER   -> 成功时写入严格 1 条最佳公开 Tracker URL，失败时置空 ""
+#   LAST_TRACKER_FETCH_ERROR -> 失败时写入清晰原因摘要，成功时置空 ""
+# 返回值: 0=成功, 127=未安装 curl/wget, 1=主源无效/下载失败/无有效公开 Tracker
+fetch_best_public_tracker() {
+    local primary_url="${PUBLIC_TRACKER_LIST_URL:-}"
+    local fallback_url="${PUBLIC_TRACKER_FALLBACK_URL:-}"
+    local tmp_list="" dl_rc=0 fb_rc=0 parsed_url=""
+    local primary_err="" fallback_err=""
+
+    FETCHED_PUBLIC_TRACKER=""
+    LAST_TRACKER_FETCH_ERROR=""
+
+    case "$primary_url" in
+        https://*) ;;
+        *)
+            LAST_TRACKER_FETCH_ERROR="公开 Tracker 列表主源地址无效（仅支持 https://）"
+            return 1
+            ;;
+    esac
+
+    tmp_list=$(mktemp) || {
+        LAST_TRACKER_FETCH_ERROR="无法创建公开 Tracker 临时文件"
+        return 1
+    }
+    if ! register_temp_path "$tmp_list"; then
+        rm -f -- "$tmp_list"
+        LAST_TRACKER_FETCH_ERROR="无法注册公开 Tracker 临时文件"
+        return 1
+    fi
+
+    dl_rc=0
+    download_file "$primary_url" "$tmp_list" 15 8 >/dev/null 2>&1 || dl_rc=$?
+    if [ "$dl_rc" -eq 127 ]; then
+        LAST_TRACKER_FETCH_ERROR="未安装 curl 或 wget，无法联网获取公开 Tracker"
+        remove_temp_path "$tmp_list"
+        return 127
+    fi
+
+    if [ "$dl_rc" -eq 0 ]; then
+        if [ -s "$tmp_list" ]; then
+            parsed_url=$(parse_first_valid_public_tracker "$tmp_list" 2>/dev/null || true)
+            if [ -n "$parsed_url" ]; then
+                FETCHED_PUBLIC_TRACKER="$parsed_url"
+                remove_temp_path "$tmp_list"
+                return 0
+            fi
+        fi
+        primary_err="主源列表为空或不含有效 udp://、http://、https:// Tracker"
+    else
+        primary_err="主源下载失败或超时（退出码 ${dl_rc}）"
+    fi
+    remove_temp_path "$tmp_list"
+    tmp_list=""
+
+    if [ "${SEEDER_PUBLIC_TRACKER_LIST_URL_CUSTOM:-0}" = "0" ] && [ -n "$fallback_url" ]; then
+        case "$fallback_url" in
+            https://*)
+                tmp_list=$(mktemp) || {
+                    LAST_TRACKER_FETCH_ERROR="${primary_err}；无法创建备用镜像临时文件"
+                    return 1
+                }
+                if ! register_temp_path "$tmp_list"; then
+                    rm -f -- "$tmp_list"
+                    LAST_TRACKER_FETCH_ERROR="${primary_err}；无法注册备用镜像临时文件"
+                    return 1
+                fi
+
+                fb_rc=0
+                download_file "$fallback_url" "$tmp_list" 15 8 >/dev/null 2>&1 || fb_rc=$?
+                if [ "$fb_rc" -eq 127 ]; then
+                    LAST_TRACKER_FETCH_ERROR="未安装 curl 或 wget，无法联网获取公开 Tracker"
+                    remove_temp_path "$tmp_list"
+                    return 127
+                fi
+                if [ "$fb_rc" -eq 0 ]; then
+                    if [ -s "$tmp_list" ]; then
+                        parsed_url=$(parse_first_valid_public_tracker "$tmp_list" 2>/dev/null || true)
+                        if [ -n "$parsed_url" ]; then
+                            FETCHED_PUBLIC_TRACKER="$parsed_url"
+                            remove_temp_path "$tmp_list"
+                            printf '提示: 主源不可达，已从备用镜像获取最佳公开 Tracker\n' >&2
+                            return 0
+                        fi
+                    fi
+                    fallback_err="备用镜像列表为空或不含有效 udp://、http://、https:// Tracker"
+                else
+                    fallback_err="备用镜像下载失败或超时（退出码 ${fb_rc}）"
+                fi
+                remove_temp_path "$tmp_list"
+                tmp_list=""
+                ;;
+            *)
+                fallback_err="备用镜像地址无效（仅支持 https://）"
+                ;;
+        esac
+    fi
+
+    if [ -n "$fallback_err" ]; then
+        LAST_TRACKER_FETCH_ERROR="${primary_err}；${fallback_err}"
+    else
+        LAST_TRACKER_FETCH_ERROR="${primary_err}"
+    fi
+    return 1
+}
+
+# 从公开 .torrent 提取 40 位小写 InfoHash 与 RFC 3986 编码 Magnet URI（必须在当前 Shell 直接调用，严禁 $(...)！）
+# 引擎互斥分发: Tier 1 python3 -> Tier 2 perl (2a Digest::SHA / 2b 原始 info 切片 + sha1sum/shasum/openssl) -> Tier 3 返回 127
+# 输出全局变量:
+#   EXTRACTED_TORRENT_INFOHASH -> 40 位小写十六进制 InfoHash
+#   EXTRACTED_TORRENT_MAGNET   -> 完整 magnet:?xt=urn:btih:<hash>...
+# stdout: 严格静默无输出
+# 返回值: 0=成功, 2=BEP 27 私有种子 (info.private==1) 拒绝输出, 127=缺少解析/哈希工具, 1=文件不可读或畸形 Bencode
+extract_torrent_magnet() {
+    local torrent_file="$1"
+    local safe_torrent="" py_out="" py_rc=0 pl_out="" pl_rc=0 pl_suffix=""
+    local tier2_mode="" info_slice_tmp="" raw_out="" sha_rc=0
+    local ih="" magnet=""
+    local hex40_re='^[0-9a-f]{40}$'
+    local space_re='[[:space:]]'
+
+    EXTRACTED_TORRENT_INFOHASH=""
+    EXTRACTED_TORRENT_MAGNET=""
+
+    [ -n "$torrent_file" ] || return 1
+    safe_torrent=$(safe_path "$torrent_file")
+    [ -f "$safe_torrent" ] && [ -r "$safe_torrent" ] && [ -s "$safe_torrent" ] || return 1
+
+    if command -v python3 &>/dev/null; then
+        py_rc=0
+        py_out=$(python3 - "$safe_torrent" 2>/dev/null <<'PYEOF'
+import hashlib, sys, urllib.parse
+
+MAX_DEPTH = 64
+
+def parse_bencode(data):
+    n = len(data)
+    info_span = [None]
+
+    def decode(pos, is_top=False, depth=0):
+        if depth > MAX_DEPTH or pos >= n:
+            raise ValueError("invalid bencode")
+        b = data[pos:pos + 1]
+        if b == b"i":
+            end = data.index(b"e", pos + 1)
+            raw_num = data[pos + 1:end]
+            digits = raw_num[1:] if raw_num.startswith(b"-") else raw_num
+            if not digits or not all(48 <= c <= 57 for c in digits):
+                raise ValueError("invalid integer bytes")
+            if raw_num == b"-0" or (len(digits) > 1 and digits[0] == 48):
+                raise ValueError("invalid integer")
+            return int(raw_num), end + 1
+        if b == b"l":
+            pos += 1
+            out = []
+            while pos < n and data[pos:pos + 1] != b"e":
+                val, pos = decode(pos, False, depth + 1)
+                out.append(val)
+            if pos >= n:
+                raise ValueError("unterminated list")
+            return out, pos + 1
+        if b == b"d":
+            pos += 1
+            out = {}
+            while pos < n and data[pos:pos + 1] != b"e":
+                key, pos = decode(pos, False, depth + 1)
+                if not isinstance(key, bytes):
+                    raise ValueError("dict key must be bytes")
+                v_start = pos
+                val, pos = decode(pos, False, depth + 1)
+                if is_top and key == b"info":
+                    info_span[0] = (v_start, pos)
+                out[key] = val
+            if pos >= n:
+                raise ValueError("unterminated dict")
+            return out, pos + 1
+        if b"0" <= b <= b"9":
+            colon = data.index(b":", pos)
+            raw_len = data[pos:colon]
+            if not raw_len or not all(48 <= c <= 57 for c in raw_len):
+                raise ValueError("invalid string length bytes")
+            if len(raw_len) > 1 and raw_len[0] == 48:
+                raise ValueError("leading zero length")
+            length = int(raw_len)
+            start = colon + 1
+            end = start + length
+            if length < 0 or end > n:
+                raise ValueError("truncated byte string")
+            return data[start:end], end
+        raise ValueError("unexpected token")
+
+    root, end_pos = decode(0, True, 0)
+    if end_pos != n or not isinstance(root, dict) or info_span[0] is None:
+        raise ValueError("missing top-level info dict")
+    if not isinstance(root.get(b"info"), dict):
+        raise ValueError("info must be dict")
+    return root, info_span[0]
+
+try:
+    with open(sys.argv[1], "rb") as f:
+        raw = f.read()
+    root, (info_s, info_e) = parse_bencode(raw)
+except Exception:
+    sys.exit(1)
+
+info = root[b"info"]
+if info.get(b"private") == 1:
+    sys.exit(2)
+
+ih = hashlib.sha1(memoryview(raw)[info_s:info_e]).hexdigest()
+name_b = info.get(b"name.utf-8") if isinstance(info.get(b"name.utf-8"), bytes) else None
+if not name_b:
+    name_b = info.get(b"name") if isinstance(info.get(b"name"), bytes) else b""
+
+parts = ["xt=urn:btih:" + ih]
+if name_b:
+    parts.append("dn=" + urllib.parse.quote(name_b, safe=""))
+
+seen = set()
+def add_tr(item):
+    if not isinstance(item, bytes):
+        return
+    try:
+        s = item.decode("utf-8", errors="strict").strip()
+    except UnicodeDecodeError:
+        return
+    if not s or any(ord(c) < 32 or ord(c) == 127 for c in s) or s in seen:
+        return
+    seen.add(s)
+    parts.append("tr=" + urllib.parse.quote(s.encode("utf-8"), safe=""))
+
+add_tr(root.get(b"announce"))
+ann_list = root.get(b"announce-list")
+if isinstance(ann_list, list):
+    for tier in ann_list:
+        if isinstance(tier, list):
+            for entry in tier:
+                add_tr(entry)
+
+sys.stdout.write(ih + "\nmagnet:?" + "&".join(parts) + "\n")
+PYEOF
+        ) || py_rc=$?
+
+        if [ "$py_rc" -eq 2 ]; then
+            return 2
+        elif [ "$py_rc" -ne 0 ]; then
+            return 1
+        fi
+
+        {
+            IFS= read -r ih || true
+            IFS= read -r magnet || true
+        } <<< "$py_out"
+
+        if [[ "$ih" =~ $hex40_re ]] && \
+            { [ "$magnet" = "magnet:?xt=urn:btih:${ih}" ] || [[ "$magnet" == "magnet:?xt=urn:btih:${ih}&"* ]]; } && \
+            ! [[ "$magnet" =~ $space_re ]]; then
+            EXTRACTED_TORRENT_INFOHASH="$ih"
+            EXTRACTED_TORRENT_MAGNET="$magnet"
+            return 0
+        fi
+        return 1
+    elif command -v perl &>/dev/null; then
+        if perl -MDigest::SHA -e 1 &>/dev/null; then
+            tier2_mode="digest"
+        else
+            tier2_mode="slice"
+            if ! command -v sha1sum &>/dev/null && ! command -v shasum &>/dev/null && ! command -v openssl &>/dev/null; then
+                return 127
+            fi
+
+            info_slice_tmp=$(mktemp) || return 1
+            if ! register_temp_path "$info_slice_tmp"; then
+                rm -f -- "$info_slice_tmp"
+                return 1
+            fi
+        fi
+
+        pl_rc=0
+        pl_out=$(perl - "$safe_torrent" "$info_slice_tmp" 2>/dev/null <<'PLEOF'
+use strict;
+use warnings;
+
+my $MAX_DEPTH = 64;
+my $path = $ARGV[0];
+my $slice_out = defined($ARGV[1]) ? $ARGV[1] : "";
+
+open my $fh, '<:raw', $path or exit 1;
+local $/ = undef;
+my $data = <$fh>;
+close $fh;
+exit 1 if !defined($data) || length($data) == 0;
+
+my $n = length($data);
+my ($info_s, $info_e);
+
+my $decode;
+$decode = sub {
+    my ($pos, $is_top, $depth) = @_;
+    exit 1 if $depth > $MAX_DEPTH || $pos >= $n;
+    my $ch = substr($data, $pos, 1);
+
+    if ($ch eq 'i') {
+        my $end = index($data, 'e', $pos + 1);
+        exit 1 if $end < 0;
+        my $raw = substr($data, $pos + 1, $end - $pos - 1);
+        exit 1 if $raw !~ /\A-?(?:0|[1-9][0-9]*)\z/;
+        exit 1 if $raw eq '-0';
+        return ([ 'I', $raw ], $end + 1);
+    }
+    if ($ch eq 'l') {
+        $pos++;
+        my @out;
+        while ($pos < $n && substr($data, $pos, 1) ne 'e') {
+            my ($val, $npos) = $decode->($pos, 0, $depth + 1);
+            push @out, $val;
+            $pos = $npos;
+        }
+        exit 1 if $pos >= $n;
+        return ([ 'L', \@out ], $pos + 1);
+    }
+    if ($ch eq 'd') {
+        $pos++;
+        my %out;
+        while ($pos < $n && substr($data, $pos, 1) ne 'e') {
+            my ($knode, $kpos) = $decode->($pos, 0, $depth + 1);
+            exit 1 if $knode->[0] ne 'S';
+            my $key = $knode->[1];
+            my $v_start = $kpos;
+            my ($val, $vpos) = $decode->($kpos, 0, $depth + 1);
+            if ($is_top && $key eq 'info') {
+                $info_s = $v_start;
+                $info_e = $vpos;
+            }
+            $out{$key} = $val;
+            $pos = $vpos;
+        }
+        exit 1 if $pos >= $n;
+        return ([ 'D', \%out ], $pos + 1);
+    }
+    if ($ch ge '0' && $ch le '9') {
+        my $colon = index($data, ':', $pos);
+        exit 1 if $colon < 0;
+        my $raw_len = substr($data, $pos, $colon - $pos);
+        exit 1 if $raw_len !~ /\A(?:0|[1-9][0-9]*)\z/;
+        exit 1 if length($raw_len) > 12;
+        my $len = $raw_len + 0;
+        my $start = $colon + 1;
+        exit 1 if $len < 0 || $len > ($n - $start);
+        return ([ 'S', substr($data, $start, $len) ], $start + $len);
+    }
+    exit 1;
+};
+
+my ($root_node, $end_pos) = $decode->(0, 1, 0);
+exit 1 if !defined($end_pos) || $end_pos != $n;
+exit 1 if !defined($root_node) || $root_node->[0] ne 'D';
+exit 1 if !defined($info_s) || !defined($info_e);
+
+my $root = $root_node->[1];
+my $info_node = $root->{'info'};
+exit 1 if !defined($info_node) || $info_node->[0] ne 'D';
+my $info = $info_node->[1];
+
+if (defined($info->{'private'}) && $info->{'private'}->[0] eq 'I' && $info->{'private'}->[1] eq '1') {
+    exit 2;
+}
+
+sub is_valid_utf8 {
+    my ($b) = @_;
+    return $b =~ /\A(?:
+          [\x00-\x7F]
+        | [\xC2-\xDF][\x80-\xBF]
+        | \xE0[\xA0-\xBF][\x80-\xBF]
+        | [\xE1-\xEC\xEE-\xEF][\x80-\xBF]{2}
+        | \xED[\x80-\x9F][\x80-\xBF]
+        | \xF0[\x90-\xBF][\x80-\xBF]{2}
+        | [\xF1-\xF3][\x80-\xBF]{3}
+        | \xF4[\x80-\x8F][\x80-\xBF]{2}
+    )*\z/x;
+}
+
+sub pct_encode {
+    my ($s) = @_;
+    $s =~ s/([^A-Za-z0-9\-_.~])/sprintf("%%%02X", ord($1))/ge;
+    return $s;
+}
+
+my $name_b = "";
+if (defined($info->{'name.utf-8'}) && $info->{'name.utf-8'}->[0] eq 'S' && length($info->{'name.utf-8'}->[1]) > 0) {
+    $name_b = $info->{'name.utf-8'}->[1];
+} elsif (defined($info->{'name'}) && $info->{'name'}->[0] eq 'S') {
+    $name_b = $info->{'name'}->[1];
+}
+
+my @qparts;
+if (length($name_b) > 0) {
+    push @qparts, "dn=" . pct_encode($name_b);
+}
+
+my %seen;
+my $add_tr = sub {
+    my ($node) = @_;
+    return if !defined($node) || $node->[0] ne 'S';
+    my $s = $node->[1];
+    return if !is_valid_utf8($s);
+    $s =~ s/\A[\x09-\x0D\x20]+//;
+    $s =~ s/[\x09-\x0D\x20]+\z//;
+    return if !length($s) || $s =~ /[\x00-\x1F\x7F]/ || $seen{$s};
+    $seen{$s} = 1;
+    push @qparts, "tr=" . pct_encode($s);
+};
+
+$add_tr->($root->{'announce'});
+if (defined($root->{'announce-list'}) && $root->{'announce-list'}->[0] eq 'L') {
+    for my $tier (@{ $root->{'announce-list'}->[1] }) {
+        next if !defined($tier) || $tier->[0] ne 'L';
+        for my $entry (@{ $tier->[1] }) {
+            $add_tr->($entry);
+        }
+    }
+}
+
+my $suffix = @qparts ? ("&" . join("&", @qparts)) : "";
+my $info_raw = substr($data, $info_s, $info_e - $info_s);
+if (length($slice_out) > 0) {
+    open my $ofh, '>:raw', $slice_out or exit 1;
+    print {$ofh} $info_raw or exit 1;
+    close $ofh or exit 1;
+    print $suffix, "\n";
+    exit 0;
+}
+require Digest::SHA;
+my $ih = lc(Digest::SHA::sha1_hex($info_raw));
+print $ih, "\nmagnet:?xt=urn:btih:", $ih, $suffix, "\n";
+PLEOF
+        ) || pl_rc=$?
+
+        if [ "$pl_rc" -eq 2 ]; then
+            [ -n "$info_slice_tmp" ] && remove_temp_path "$info_slice_tmp"
+            return 2
+        elif [ "$pl_rc" -ne 0 ]; then
+            [ -n "$info_slice_tmp" ] && remove_temp_path "$info_slice_tmp"
+            return 1
+        fi
+
+        if [ "$tier2_mode" = "digest" ]; then
+            {
+                IFS= read -r ih || true
+                IFS= read -r magnet || true
+            } <<< "$pl_out"
+        else
+            if [ ! -s "$info_slice_tmp" ]; then
+                remove_temp_path "$info_slice_tmp"
+                return 1
+            fi
+
+            ih=""
+            if command -v sha1sum &>/dev/null; then
+                sha_rc=0
+                raw_out=$(sha1sum < "$info_slice_tmp" 2>/dev/null) || sha_rc=$?
+                if [ "$sha_rc" -eq 0 ]; then
+                    ih="${raw_out%%[[:space:]]*}"
+                    ih="${ih#\\}"
+                    ih=$(to_lower "$ih")
+                    [[ "$ih" =~ $hex40_re ]] || ih=""
+                fi
+            fi
+            if [ -z "$ih" ] && command -v shasum &>/dev/null; then
+                sha_rc=0
+                raw_out=$(shasum -a 1 < "$info_slice_tmp" 2>/dev/null) || sha_rc=$?
+                if [ "$sha_rc" -eq 0 ]; then
+                    ih="${raw_out%%[[:space:]]*}"
+                    ih="${ih#\\}"
+                    ih=$(to_lower "$ih")
+                    [[ "$ih" =~ $hex40_re ]] || ih=""
+                fi
+            fi
+            if [ -z "$ih" ] && command -v openssl &>/dev/null; then
+                sha_rc=0
+                raw_out=$(openssl dgst -sha1 < "$info_slice_tmp" 2>/dev/null) || sha_rc=$?
+                if [ "$sha_rc" -eq 0 ]; then
+                    raw_out="${raw_out%$'\r'}"
+                    while [[ "$raw_out" == *[[:space:]] ]]; do
+                        raw_out="${raw_out%?}"
+                    done
+                    ih="${raw_out##*[[:space:]]}"
+                    ih="${ih##*=}"
+                    ih=$(to_lower "$ih")
+                    [[ "$ih" =~ $hex40_re ]] || ih=""
+                fi
+            fi
+            remove_temp_path "$info_slice_tmp"
+
+            if [ -z "$ih" ]; then
+                return 1
+            fi
+
+            pl_suffix="$pl_out"
+            magnet="magnet:?xt=urn:btih:${ih}${pl_suffix}"
+        fi
+
+        if [[ "$ih" =~ $hex40_re ]] && \
+            { [ "$magnet" = "magnet:?xt=urn:btih:${ih}" ] || [[ "$magnet" == "magnet:?xt=urn:btih:${ih}&"* ]]; } && \
+            ! [[ "$magnet" =~ $space_re ]]; then
+            EXTRACTED_TORRENT_INFOHASH="$ih"
+            EXTRACTED_TORRENT_MAGNET="$magnet"
+            return 0
+        fi
+        return 1
+    else
+        return 127
+    fi
 }
 
 # 将源文件链接至暂存目标：先解引用物理路径，优先硬链接，跨文件系统/EXDEV 回退至绝对符号链接，最后回退复制
@@ -2264,6 +2882,13 @@ CLI_TORRENT_DIR_SET="0"
 CLI_TORRENT_DIR_AUTO="0"
 USE_CACHED_DIR="0"
 ALLOW_PUBLIC_TORRENT_UPLOAD="0"
+CLI_TRACKER_SET="0"
+CLI_AUTO_PUBLIC_TRACKER="0"
+ALLOW_TRACKERLESS_FALLBACK="0"
+FETCHED_PUBLIC_TRACKER=""
+LAST_TRACKER_FETCH_ERROR=""
+EXTRACTED_TORRENT_INFOHASH=""
+EXTRACTED_TORRENT_MAGNET=""
 GENERATE_TORRENT_ONLY="0"
 GENERATE_THUMBNAILS_ONLY="0"
 UPLOAD_THUMBS_ONLY="0"
@@ -3027,7 +3652,7 @@ set_torrent_info() {
     local new_is_private="$IS_PRIVATE"
     local new_show_progress="$SHOW_PROGRESS"
     local input_tracker="" input_piece_size="" input_private="" input_progress=""
-    local lower_piece="" default_private="" parsed_private="" default_progress="" parsed_progress=""
+    local lower_tracker="" lower_piece="" default_private="" parsed_private="" default_progress="" parsed_progress=""
 
     clear_screen
     show_separator
@@ -3040,11 +3665,18 @@ set_torrent_info() {
     echo "实时进度条    : $([ "$SHOW_PROGRESS" = "1" ] && printf '开启' || printf '关闭')"
     show_separator
 
-    if ! IFS= read -rp "请输入Tracker地址（默认$([ -n "$TRACKER_URL" ] && printf '%s' "$TRACKER_URL" || printf '留空')）: " input_tracker; then
+    if ! IFS= read -rp "请输入Tracker地址（默认$([ -n "$TRACKER_URL" ] && printf '%s' "$TRACKER_URL" || printf '留空')；输入 none/clear 清空）: " input_tracker; then
         printf '\n'
         return 1
     fi
-    [ -n "$input_tracker" ] && new_tracker="$input_tracker"
+    if [ -n "$input_tracker" ]; then
+        lower_tracker=$(to_lower "$input_tracker")
+        if [ "$lower_tracker" = "none" ] || [ "$lower_tracker" = "clear" ]; then
+            new_tracker=""
+        else
+            new_tracker="$input_tracker"
+        fi
+    fi
 
     if ! IFS= read -rp "请输入分片大小指数（14-30，标准 mktorrent 1.1 支持 15-28 [32KiB-256MiB]，扩展分支支持 14-30；如18=256KiB，20=1MiB，留空或输入auto自动）: " input_piece_size; then
         printf '\n'
@@ -3093,6 +3725,7 @@ set_torrent_info() {
         new_show_progress="0"
     fi
 
+    [ -n "$input_tracker" ] && CLI_TRACKER_SET="0"
     TRACKER_URL="$new_tracker"
     PIECE_SIZE="$new_piece_size"
     IS_PRIVATE="$new_is_private"
@@ -3102,6 +3735,9 @@ set_torrent_info() {
         color_echo "32" "✓ 设置为 PT (私人种子)"
     else
         color_echo "33" "✓ 设置为 BT (公开种子)"
+        if [ -z "$TRACKER_URL" ]; then
+            echo "提示: 公开种子可在制种时自动获取一条最佳公开 Tracker（无需提前配置）"
+        fi
     fi
     if [ "$SHOW_PROGRESS" = "1" ]; then
         color_echo "32" "✓ 实时进度条: 开启"
@@ -3194,7 +3830,10 @@ show_current_settings() {
     echo "种子目录: $TORRENT_DIR"
     echo "Tracker: $([ -n "$TRACKER_URL" ] && printf '%s' "$TRACKER_URL" || printf '未设置')"
     echo "分片大小指数: $([ -n "$PIECE_SIZE" ] && printf '%s' "$PIECE_SIZE" || printf '自动（按目录大小计算）')"
-    echo "种子类型: $([ "$IS_PRIVATE" = "1" ] && printf 'PT (私人种子)' || printf 'BT (公开种子)')"
+    echo "种子类型: $([ "$IS_PRIVATE" = "1" ] && printf 'PT (私人种子)' || printf 'BT (公开种子) （制种支持自动公开 Tracker 与磁力链接显示）')"
+    if [ "${CLI_AUTO_PUBLIC_TRACKER:-0}" = "1" ]; then
+        echo "自动公开 Tracker: 本次已启用 (--auto-public-tracker)"
+    fi
     echo "进度显示: $([ "$SHOW_PROGRESS" = "1" ] && printf '开启' || printf '关闭')"
     echo "缩略图加入种子: $([ "$INCLUDE_THUMBS" = "y" ] && printf '是' || printf '否')"
     echo "拼图 Logo: $logo_detail"
@@ -4446,9 +5085,22 @@ generate_torrent() {
     echo "====== 生成种子文件 ======"
     analyze_source_path
 
-    if [ -z "$TRACKER_URL" ]; then
-        color_echo "31" "错误: 请先设置Tracker地址" >&2
-        echo "请在主菜单 [7] 种子与输出参数 中配置 Tracker 地址"
+    if [ "$IS_PRIVATE" = "1" ]; then
+        if [ "${CLI_AUTO_PUBLIC_TRACKER:-0}" = "1" ]; then
+            color_echo "31" "错误: 私人 PT 种子禁止使用 --auto-public-tracker（如需制作公开种子请显式配合 -P/--public）" >&2
+            show_separator
+            pause_and_continue
+            return 1
+        fi
+        if [ -z "$TRACKER_URL" ]; then
+            color_echo "31" "错误: 请先设置Tracker地址" >&2
+            echo "请在主菜单 [7] 种子与输出参数 中配置 Tracker 地址"
+            show_separator
+            pause_and_continue
+            return 1
+        fi
+    elif [ "${CLI_AUTO_PUBLIC_TRACKER:-0}" = "1" ] && [ "${CLI_TRACKER_SET:-0}" = "1" ]; then
+        color_echo "31" "错误: --auto-public-tracker 与 -a/--announce 互斥，请二选一" >&2
         show_separator
         pause_and_continue
         return 1
@@ -4538,10 +5190,250 @@ generate_torrent() {
         return 1
     fi
     local torrent_file="${TORRENT_DIR%/}/${dir_name}.torrent"
+    local effective_tracker="$TRACKER_URL"
+    local tracker_source_mode="configured"
+    local fetch_rc=0 allow_tl_fallback="0" cached_is_private="0"
+    local tracker_choice="" parsed_tracker_choice="" fallback_choice="" parsed_fallback_choice=""
+
+    if [ "${ALLOW_TRACKERLESS_FALLBACK:-0}" = "1" ] || [ "${SEEDER_ALLOW_TRACKERLESS_FALLBACK:-0}" = "1" ]; then
+        allow_tl_fallback="1"
+    fi
+
+    # 公开种子（BT）最佳公开 Tracker 解析与询问矩阵（S5-S10，绝不修改全局 TRACKER_URL 与磁盘缓存）
+    if [ "$IS_PRIVATE" != "1" ]; then
+        if [ "${CLI_AUTO_PUBLIC_TRACKER:-0}" = "1" ]; then
+            # S5: CLI 显式 --auto-public-tracker
+            echo "正在自动获取一条最佳公开 Tracker..."
+            fetch_rc=0
+            fetch_best_public_tracker || fetch_rc=$?
+            if [ "$fetch_rc" -eq 0 ] && [ -n "$FETCHED_PUBLIC_TRACKER" ]; then
+                effective_tracker="$FETCHED_PUBLIC_TRACKER"
+                tracker_source_mode="auto_public"
+                color_echo "32" "✓ 已自动获取最佳公开 Tracker: $effective_tracker"
+            else
+                color_echo "33" "⚠️ 自动获取公开 Tracker 失败: ${LAST_TRACKER_FETCH_ERROR:-未知错误}" >&2
+                if [ "$allow_tl_fallback" = "1" ]; then
+                    color_echo "33" "⚠️ 已按 --allow-trackerless-fallback 降级为无 Tracker（纯 DHT）公开种子继续制种" >&2
+                    effective_tracker=""
+                    tracker_source_mode="trackerless"
+                else
+                    color_echo "31" "错误: --auto-public-tracker 获取最佳公开 Tracker 失败，已终止制种（如需允许降级生成纯 DHT 无 Tracker 种子，请附加 --allow-trackerless-fallback）" >&2
+                    show_separator
+                    pause_and_continue
+                    return 1
+                fi
+            fi
+        elif [ "${CLI_TRACKER_SET:-0}" = "1" ]; then
+            # S6: CLI 显式指定 -a/--announce
+            effective_tracker="$TRACKER_URL"
+            tracker_source_mode="configured"
+        elif [ "${AUTO_YES:-0}" = "1" ]; then
+            # S7 / S8: 非交互 -y/--yes 且未指定 --auto-public-tracker / -a
+            if [ -n "$TRACKER_URL" ]; then
+                if is_likely_private_tracker_url "$TRACKER_URL"; then
+                    color_echo "31" "错误: 检测到缓存中的 Tracker 疑似包含私有 PT Passkey 参数，非交互模式下拒绝将其写入公开种子与磁力链接！" >&2
+                    echo "请改用 --auto-public-tracker 自动获取公开 Tracker、使用 --no-cache 忽略缓存，或通过 -a/--announce 显式指定公开 Tracker" >&2
+                    show_separator
+                    pause_and_continue
+                    return 1
+                fi
+                effective_tracker="$TRACKER_URL"
+                tracker_source_mode="configured"
+            else
+                echo "提示: 非交互模式未指定 --auto-public-tracker 且未配置 Tracker，将生成无 Tracker（纯 DHT）公开种子"
+                effective_tracker=""
+                tracker_source_mode="trackerless"
+            fi
+        else
+            # S9 / S10: 交互模式询问
+            if [ -z "$TRACKER_URL" ]; then
+                # S9: 未配置 Tracker
+                printf '%s' "当前为 BT 公开种子，是否自动获取一条最佳公开 Tracker？(Y/n，默认y): "
+                if ! IFS= read -r tracker_choice; then
+                    printf '\n'
+                    echo "提示: 未检测到交互输入（EOF），将生成无 Tracker（纯 DHT）公开种子"
+                    effective_tracker=""
+                    tracker_source_mode="trackerless"
+                else
+                    [ -t 0 ] || printf '\n'
+                    if ! parsed_tracker_choice=$(parse_yes_no "$tracker_choice" "y"); then
+                        color_echo "31" "错误: 无效输入 '${tracker_choice}'，请输入 y/yes 或 n/no（已取消本次制种）" >&2
+                        show_separator
+                        pause_and_continue
+                        return 1
+                    fi
+                    if [ "$parsed_tracker_choice" = "y" ]; then
+                        echo "正在自动获取一条最佳公开 Tracker..."
+                        fetch_rc=0
+                        fetch_best_public_tracker || fetch_rc=$?
+                        if [ "$fetch_rc" -eq 0 ] && [ -n "$FETCHED_PUBLIC_TRACKER" ]; then
+                            effective_tracker="$FETCHED_PUBLIC_TRACKER"
+                            tracker_source_mode="auto_public"
+                            color_echo "32" "✓ 已自动获取最佳公开 Tracker: $effective_tracker"
+                        else
+                            color_echo "33" "⚠️ 自动获取公开 Tracker 失败: ${LAST_TRACKER_FETCH_ERROR:-未知错误}" >&2
+                            printf '%s' "是否继续生成无 Tracker（纯 DHT）公开种子？(y=继续生成 / n=取消制种，默认n): "
+                            if ! IFS= read -r fallback_choice; then
+                                printf '\n'
+                                echo "已取消本次制种"
+                                show_separator
+                                pause_and_continue
+                                return 1
+                            fi
+                            [ -t 0 ] || printf '\n'
+                            if parsed_fallback_choice=$(parse_yes_no "$fallback_choice" "n") && [ "$parsed_fallback_choice" = "y" ]; then
+                                effective_tracker=""
+                                tracker_source_mode="trackerless"
+                            else
+                                echo "已取消本次制种"
+                                show_separator
+                                pause_and_continue
+                                return 1
+                            fi
+                        fi
+                    else
+                        echo "已跳过自动添加 Tracker，将生成无 Tracker（纯 DHT）公开种子"
+                        effective_tracker=""
+                        tracker_source_mode="trackerless"
+                    fi
+                fi
+            else
+                # S10: 已有配置/缓存 Tracker
+                cached_is_private="0"
+                if is_likely_private_tracker_url "$TRACKER_URL"; then
+                    cached_is_private="1"
+                fi
+
+                if [ "$cached_is_private" = "1" ]; then
+                    # S10a: 疑似包含私有 PT Passkey（严格失败关闭）
+                    color_echo "33" "⚠️ 检测到已配置的 Tracker 疑似包含私有 PT Passkey 参数，公开种子切勿附带私有 Tracker！"
+                    printf '%s' "是否忽略上述地址并临时自动获取一条最佳公开 Tracker？（不影响已保存配置）(Y/n，默认y): "
+                    if ! IFS= read -r tracker_choice; then
+                        printf '\n'
+                        color_echo "31" "错误: 未检测到交互确认（EOF），已拒绝将疑似包含私有 PT Passkey 的缓存 Tracker 写入公开种子（请改用 --auto-public-tracker、--no-cache 或通过 -a/--announce 显式指定公开 Tracker）" >&2
+                        show_separator
+                        pause_and_continue
+                        return 1
+                    fi
+                    [ -t 0 ] || printf '\n'
+                    if ! parsed_tracker_choice=$(parse_yes_no "$tracker_choice" "y"); then
+                        color_echo "31" "错误: 无效输入 '${tracker_choice}'，请输入 y/yes 或 n/no（已安全取消本次制种）" >&2
+                        show_separator
+                        pause_and_continue
+                        return 1
+                    fi
+                    if [ "$parsed_tracker_choice" = "y" ]; then
+                        echo "正在自动获取一条最佳公开 Tracker..."
+                        fetch_rc=0
+                        fetch_best_public_tracker || fetch_rc=$?
+                        if [ "$fetch_rc" -eq 0 ] && [ -n "$FETCHED_PUBLIC_TRACKER" ]; then
+                            effective_tracker="$FETCHED_PUBLIC_TRACKER"
+                            tracker_source_mode="auto_public"
+                            color_echo "32" "✓ 已自动获取最佳公开 Tracker: $effective_tracker"
+                        else
+                            color_echo "33" "⚠️ 自动获取公开 Tracker 失败: ${LAST_TRACKER_FETCH_ERROR:-未知错误}" >&2
+                            # 疑似私有地址禁止回退使用原配置 Tracker，仅允许生成纯 DHT 或取消
+                            printf '%s' "是否继续生成无 Tracker（纯 DHT）公开种子？(y=继续生成 / n=取消制种，默认n): "
+                            if ! IFS= read -r fallback_choice; then
+                                printf '\n'
+                                echo "已取消本次制种"
+                                show_separator
+                                pause_and_continue
+                                return 1
+                            fi
+                            [ -t 0 ] || printf '\n'
+                            if parsed_fallback_choice=$(parse_yes_no "$fallback_choice" "n") && [ "$parsed_fallback_choice" = "y" ]; then
+                                effective_tracker=""
+                                tracker_source_mode="trackerless"
+                            else
+                                echo "已取消本次制种"
+                                show_separator
+                                pause_and_continue
+                                return 1
+                            fi
+                        fi
+                    else
+                        color_echo "33" "已取消制种以避免将疑似含 Passkey 的缓存地址写入公开种子；如需清空请在 [7] 修改，或通过命令行 -a 显式指定" >&2
+                        show_separator
+                        pause_and_continue
+                        return 1
+                    fi
+                else
+                    # S10b: 普通已配置 Tracker
+                    echo "当前为 BT 公开种子，检测到已配置 Tracker: $TRACKER_URL"
+                    printf '%s' "是否忽略上述地址并临时自动获取一条最佳公开 Tracker？（不影响已保存配置）(y/N，默认n): "
+                    if ! IFS= read -r tracker_choice; then
+                        printf '\n'
+                        effective_tracker="$TRACKER_URL"
+                        tracker_source_mode="configured"
+                    else
+                        [ -t 0 ] || printf '\n'
+                        if ! parsed_tracker_choice=$(parse_yes_no "$tracker_choice" "n"); then
+                            color_echo "31" "错误: 无效输入 '${tracker_choice}'，请输入 y/yes 或 n/no（已取消本次制种）" >&2
+                            show_separator
+                            pause_and_continue
+                            return 1
+                        fi
+                        if [ "$parsed_tracker_choice" = "y" ]; then
+                            echo "正在自动获取一条最佳公开 Tracker..."
+                            fetch_rc=0
+                            fetch_best_public_tracker || fetch_rc=$?
+                            if [ "$fetch_rc" -eq 0 ] && [ -n "$FETCHED_PUBLIC_TRACKER" ]; then
+                                effective_tracker="$FETCHED_PUBLIC_TRACKER"
+                                tracker_source_mode="auto_public"
+                                color_echo "32" "✓ 已自动获取最佳公开 Tracker: $effective_tracker"
+                            else
+                                color_echo "33" "⚠️ 自动获取公开 Tracker 失败: ${LAST_TRACKER_FETCH_ERROR:-未知错误}" >&2
+                                printf '%s' "请选择后续操作 [1=生成无 Tracker（纯 DHT）公开种子 / 2=回退使用原配置 Tracker / 0=取消制种，默认0]: "
+                                if ! IFS= read -r fallback_choice; then
+                                    printf '\n'
+                                    echo "已取消本次制种"
+                                    show_separator
+                                    pause_and_continue
+                                    return 1
+                                fi
+                                [ -t 0 ] || printf '\n'
+                                case "$fallback_choice" in
+                                    1)
+                                        effective_tracker=""
+                                        tracker_source_mode="trackerless"
+                                        ;;
+                                    2)
+                                        effective_tracker="$TRACKER_URL"
+                                        tracker_source_mode="configured"
+                                        ;;
+                                    *)
+                                        echo "已取消本次制种"
+                                        show_separator
+                                        pause_and_continue
+                                        return 1
+                                        ;;
+                                esac
+                            fi
+                        else
+                            effective_tracker="$TRACKER_URL"
+                            tracker_source_mode="configured"
+                        fi
+                    fi
+                fi
+            fi
+        fi
+    fi
+
+    local tracker_display=""
+    if [ -n "$effective_tracker" ]; then
+        if [ "$tracker_source_mode" = "auto_public" ]; then
+            tracker_display="${effective_tracker} （自动获取公开 Tracker）"
+        else
+            tracker_display="$effective_tracker"
+        fi
+    else
+        tracker_display="无（纯 DHT 公开种子）"
+    fi
 
     echo "源路径  : $SRC_DIR"
     echo "种子文件: $torrent_file"
-    echo "Tracker : $TRACKER_URL"
+    echo "Tracker : $tracker_display"
     echo "种子类型: $([ "$IS_PRIVATE" = "1" ] && printf 'PT (私人种子)' || printf 'BT (公开种子)')"
 
     local include_thumbs="$INCLUDE_THUMBS"
@@ -4763,7 +5655,7 @@ generate_torrent() {
     echo "分片大小指数: $effective_piece_size（$piece_size_label），预计分片数: $expected_pieces"
     show_separator
 
-    build_mktorrent_args "$effective_piece_size"
+    build_mktorrent_args "$effective_piece_size" "$effective_tracker"
     # 仅在未启用暂存副本过滤时追加 -e/--exclude，避免与第 2 层暂存重复排除
     if [ -z "$torrent_stage_dir" ] && [ "$SOURCE_KIND" = "directory" ] && [ "$INCLUDE_THUMBS" != "y" ] && [ -n "$exclude_flag" ]; then
         if [ "$has_thumbs_dir" = "1" ]; then
@@ -4854,9 +5746,10 @@ generate_torrent() {
         progress_ui_render "$SRC_DIR" "正在制种" 1 1 100
         remove_temp_path "$temp_out_dir"
         [ -n "$torrent_stage_dir" ] && remove_temp_path "$torrent_stage_dir"
+        progress_ui_clear
 
         # 显示种子文件信息
-        local torrent_size
+        local torrent_size=0
         torrent_size=$(get_file_size "$torrent_file") || torrent_size=0
 
         # 格式化种子文件大小显示
@@ -4869,7 +5762,26 @@ generate_torrent() {
             torrent_size_str="${formatted_size}KB"
         fi
 
-        progress_ui_summary "制种" 1 0 "" "种子文件: ${torrent_file} (${torrent_size_str})"
+        local summary_hint="种子文件: ${torrent_file} (${torrent_size_str})"
+        if [ "$IS_PRIVATE" != "1" ]; then
+            summary_hint="${summary_hint}"$'\n'"Tracker : ${effective_tracker:-无（纯 DHT 公开种子）}"
+            local magnet_rc=0 hex40_re='^[0-9a-f]{40}$' magnet_prefix=""
+            extract_torrent_magnet "$torrent_file" || magnet_rc=$?
+            magnet_prefix="magnet:?xt=urn:btih:${EXTRACTED_TORRENT_INFOHASH}"
+            if [ "$magnet_rc" -eq 0 ] && \
+                [[ "$EXTRACTED_TORRENT_INFOHASH" =~ $hex40_re ]] && \
+                [[ "$EXTRACTED_TORRENT_MAGNET" == "$magnet_prefix"* ]]; then
+                summary_hint="${summary_hint}"$'\n'"InfoHash: ${EXTRACTED_TORRENT_INFOHASH}"$'\n'"磁力链接:"$'\n'"${EXTRACTED_TORRENT_MAGNET}"
+            elif [ "$magnet_rc" -eq 127 ]; then
+                summary_hint="${summary_hint}"$'\n'"提示: 未检测到 python3 或 perl，已跳过磁力链接自动计算（种子文件已正常生成）"
+            elif [ "$magnet_rc" -eq 2 ]; then
+                : # BEP 27 私有种子纵深防御触发，不展示磁力链接
+            else
+                summary_hint="${summary_hint}"$'\n'"提示: 磁力链接解析失败，已跳过显示（种子文件已正常生成）"
+            fi
+        fi
+
+        progress_ui_summary "制种" 1 0 "" "$summary_hint"
         return 0
     else
         local fail_reason=""
@@ -4885,6 +5797,9 @@ generate_torrent() {
                 fail_reason="${fail_reason}（当前分片大小指数 ${effective_piece_size}；标准 mktorrent 1.1 仅支持 15-28）"
                 ;;
         esac
+        if [ -z "$effective_tracker" ]; then
+            fail_reason="${fail_reason}（当前为无 Tracker 公开种子；部分旧版 mktorrent 强制要求 -a 参数，请联网启用自动公开 Tracker 或手动指定 -a）"
+        fi
         progress_ui_record_failure "$fail_detail_file" "$SRC_DIR" "$fail_reason"
         progress_ui_summary "制种" 0 1 "$fail_detail_file"
         remove_temp_path "$temp_out_dir"
@@ -11715,6 +12630,7 @@ parse_arguments() {
                     echo "错误: $1 缺少或为空的Tracker参数" >&2
                     return 1
                 fi
+                CLI_TRACKER_SET="1"
                 TRACKER_URL="$2"
                 shift 2
                 ;;
@@ -11740,6 +12656,14 @@ parse_arguments() {
                 ;;
             -P|--public)
                 IS_PRIVATE="0"
+                shift
+                ;;
+            --auto-public-tracker)
+                CLI_AUTO_PUBLIC_TRACKER="1"
+                shift
+                ;;
+            --allow-trackerless-fallback)
+                ALLOW_TRACKERLESS_FALLBACK="1"
                 shift
                 ;;
             --progress)
@@ -12162,6 +13086,15 @@ parse_arguments() {
         fi
     fi
 
+    if [ "${CLI_AUTO_PUBLIC_TRACKER:-0}" = "1" ] && [ "$IS_PRIVATE" = "1" ]; then
+        echo "错误: --auto-public-tracker 仅适用于 BT 公开种子，不能用于私人 PT 种子（请显式配合 -P/--public 使用）" >&2
+        return 1
+    fi
+    if [ "${CLI_AUTO_PUBLIC_TRACKER:-0}" = "1" ] && [ "${CLI_TRACKER_SET:-0}" = "1" ]; then
+        echo "错误: --auto-public-tracker 与 -a/--announce 互斥，请二选一" >&2
+        return 1
+    fi
+
     build_mktorrent_args
     return 0
 }
@@ -12218,7 +13151,9 @@ show_help() {
     echo "                                  注: 标准 mktorrent 1.1 支持 15-28（32KiB-256MiB），扩展分支支持 14-30"
     echo "                                  默认自动，目标约2万片，范围256KiB-64MiB"
     echo "  -p, --private                   设置为私人种子（默认）"
-    echo "  -P, --public                    设置为公开种子"
+    echo "  -P, --public                    设置为公开种子（制种支持自动获取最佳公开 Tracker 与自动显示磁力链接）"
+    echo "  --auto-public-tracker           BT 公开制种自动获取 1 条最佳公开 Tracker（需配合 -P/--public，与 -a 互斥，不修改缓存）"
+    echo "  --allow-trackerless-fallback    配合 --auto-public-tracker：拉取失败时降级生成无 Tracker（纯 DHT）公开种子"
     echo "  --progress                      开启进度显示"
     echo "  --no-progress                   关闭进度显示"
     echo "  --include-thumbs                制种时包含缩略图目录（非交互指定）"
@@ -12289,9 +13224,15 @@ show_help() {
     echo "  SEEDER_FONT_PATH                手动指定顶部信息栏中文字体文件路径（支持 .ttf/.otf/.ttc）"
     echo "  SEEDER_FONT_DOWNLOAD_URL        自定义无系统中文字体时的缓存字体 HTTPS 下载地址（默认 LXGWWenKai-Regular.ttf；设为空串 \"\" 可禁用自动下载）"
     echo ""
+    echo "公开种子（BT）环境变量 (可选):"
+    echo "  SEEDER_PUBLIC_TRACKER_LIST_URL      自定义公开 Tracker 列表 HTTPS 主源（默认 ngosang/trackerslist trackers_best.txt；自定义时禁用默认镜像回退）"
+    echo "  SEEDER_PUBLIC_TRACKER_FALLBACK_URL  主源失败时的 HTTPS 镜像回退地址（默认 jsDelivr 镜像；设为空串 \"\" 可禁用回退）"
+    echo "  SEEDER_ALLOW_TRACKERLESS_FALLBACK   设为 1 时等效 --allow-trackerless-fallback（拉取失败时降级生成纯 DHT 公开种子）"
+    echo ""
     echo "示例:"
     echo "  $cmd_display --install"
     echo "  $cmd_display /path/to/videos -a http://tracker.example.com/announce --generate-torrent"
+    echo "  $cmd_display -d /videos -P --auto-public-tracker --generate-torrent"
     echo "  $cmd_display -d /videos --generate-gif --gif-video movie.mp4 --gif-start 00:15 --gif-duration 5 --gif-format gif"
     echo "  $cmd_display -d /videos --generate-gif-grid --gif-grid 4x4 --gif-format webp"
     echo "  $cmd_display -d /videos -a http://tracker.example.com/announce --generate-thumbnails --thumb-mode combined --generate-torrent --exclude-thumbs"

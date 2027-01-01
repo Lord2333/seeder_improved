@@ -1,8 +1,8 @@
-# Seeder Improved 使用手册 (v1.0.10)
+# Seeder Improved 使用手册 (v1.0.11)
 
 [← 返回项目主页 (README.md)](README.md) · [短域名引导站部署指南 (web/DEPLOY.md)](web/DEPLOY.md)
 
-本手册为 **Seeder Improved v1.0.10** 的完整工程使用参考，涵盖短域名 `si.j8.pics` 一键临时启动与装完无缝切换本地、智能全局命令安装注册、跨 6 大平台一键安装依赖、FFmpeg 4.4+（含 Ubuntu 22.04 官方源 `4.4.2` 至 8.x）原生兼容、极简服务器无中文字体自动缓存与 ASCII 优雅降级、方案 B 双列三区全直达交互看板（`0-14`）、制种与作图极简实时进度条、PotPlayer 风格静态缩略图与内置矢量 Logo、GIF / WebP 动图制作、3 层防自包含制种、分卷上传、GitHub Releases 自动发布与默认失败关闭 SHA-256 安全自更新（含短域名回退），以及与 `seeder_improved.sh` 源码 100% 同步的全量 CLI 参数、配置键与环境变量参考。
+本手册为 **Seeder Improved v1.0.11** 的完整工程使用参考，涵盖短域名 `si.j8.pics` 一键临时启动与装完无缝切换本地、智能全局命令安装注册、跨 6 大平台一键安装依赖、FFmpeg 4.4+（含 Ubuntu 22.04 官方源 `4.4.2` 至 8.x）原生兼容、极简服务器无中文字体自动缓存与 ASCII 优雅降级、方案 B 双列三区全直达交互看板（`0-14`）、制种与作图极简实时进度条、PotPlayer 风格静态缩略图与内置矢量 Logo、GIF / WebP 动图制作、3 层防自包含制种、公开种子（BT）自动获取最佳公开 Tracker 与制种后自动显示磁力链接、分卷上传、GitHub Releases 自动发布与默认失败关闭 SHA-256 安全自更新（含短域名回退），以及与 `seeder_improved.sh` 源码 100% 同步的全量 CLI 参数、配置键与环境变量参考。
 
 ## 文档目录
 
@@ -131,7 +131,7 @@ seeder --uninstall --purge-data
    - `mktorrent`：种子文件生成
 2. **常用可选工具（功能级按需校验，未安装不阻塞交互主菜单进入）**
    - `mediainfo`：获取最大视频详细媒体信息时必需
-   - `curl`：文件上传、在线检查更新与按需首次下载中文字体时必需
+   - `curl`：文件上传、在线检查更新、按需首次下载中文字体及拉取公开 BT Tracker 列表时使用（下载与拉取场景未安装 `curl` 时自动回退 `wget`）
    - `7z`：压缩及分卷上传缩略图文件夹时必需（Debian/Ubuntu 由 `p7zip-full` 提供；CentOS/RHEL/Rocky/AlmaLinux/Fedora 需同时安装 `p7zip` 与 `p7zip-plugins`）
 3. **静默增强工具（纳入依赖面板与 `check_dependencies` 状态检测，缺失不告警、优雅降级）**
    - `gifsicle`：GIF 体积超限时辅助执行二次无损/微损压缩优化（`-O3 --lossy=80` / `--lossy=100`）
@@ -212,20 +212,20 @@ seeder
 `v1.0.7` 将交互主菜单重构为 56 列等宽 **方案 B 双列三区全直达看板**（零多余二级跳转，高频操作与系统维护全部一级直达）：
 
 - **顶部上下文状态栏（3 行高密度摘要）**：
-  - 标题栏：`Seeder Improved v1.0.10  [<启动模式>]`（`命令模式: seeder` / `脚本直启` / `在线临时启动: si.j8.pics`）
+  - 标题栏：`Seeder Improved v1.0.11  [<启动模式>]`（`命令模式: seeder` / `脚本直启` / `在线临时启动: si.j8.pics`）
   - `目标: <路径> [<目录|单文件>]`：超过 40 字符自动头部省略（`...`）；在根目录 `/` 启动时显示黄色警示并引导按 `[1]` 切换；在 `$HOME` 启动不做全盘递归扫描，秒级渲染。
   - `配置: <种子跟随目录|种子固定目录> | Tracker: <已设|未设>(<PT|BT>)`：明确区分 **`PT`**（私人种子）与 **`BT`**（公开种子），并移除了冗余的进度状态字样。
   - `环境: 依赖 [<已就绪|缺核X|缺选Y|缺核X/选Y>] | 命令 [<已安装|冲突|未安装>]`：实时反映依赖与 `seeder` 命令安装状态。
 - **双列三区全直达功能列表（`0-14`，右列编号 `.` 严格对齐第 31 列）**：
   - **核心创作与发种**
     - `1. 切换目录 / 选视频`（直达 `choose_dir` 路径切换、历史目录与单视频编号点选）
-    - `2. 生成种子文件`（PT/BT 配置、3 层防自包含与 2 行实时进度条）
+    - `2. 生成种子文件`（PT/BT 配置、BT 公开种子自动获取最佳公开 Tracker 与自动显示磁力链接、3 层防自包含与 2 行实时进度条）
     - `3. 生成静态缩略图`（合并缩略图 / 4×4 详细缩略图 / 两者都生成 / `0` 取消返回）
     - `4. 制作视频动图`（单段精彩动图 / 单视频 4×4 动图拼图 / 批量 4×4 动图拼图 / 动图默认参数）
     - `5. 获取 MediaInfo`（目录模式自动跳过缩略图目录扫描最大体积视频，单文件模式直接输出该视频）
     - `6. 打包上传文件`（上传 `thumbs` 文件夹含自动压缩分卷及 `gif/` 确认，或上传 `.torrent` 种子文件；菜单循环返回直至选 `0`）
   - **参数与样式配置**
-    - `7. 种子与输出参数`（集中配置 Tracker 地址、分片大小指数留空/`auto` 或 `14–30`、`PT (私人种子) / BT (公开种子)` 及制种/作图实时进度条开关）
+    - `7. 种子与输出参数`（集中配置 Tracker 地址［支持输入 `none`/`clear` 清空］、分片大小指数留空/`auto` 或 `14–30`、`PT (私人种子) / BT (公开种子)` 及制种/作图实时进度条开关）
     - `8. 拼图与 Logo 样式`（共 3 项：`1.` Logo 路径——留空恢复默认内置 SVG / `builtin` 强制内置 / `none` 永久关闭；`2.` 单格时间戳位置 `bottom-center`/`bottom-right`/`off`；`3.` 静态 4×4 目标画布宽度 `960–4096` 偶数默认 `2048`）
     - `9. 动图默认参数`（默认格式 `gif`/`webp`、体积上限 MB、动图拼图网格 `RxC`、每格时长 `0.5–5.0s`，支持一键恢复出厂默认）
     - `10. 查看 / 重置配置`（二级子菜单：`1. 查看当前完整配置`、`2. 重置配置并清除磁盘缓存`、`0. 返回主菜单`）
@@ -389,6 +389,33 @@ seeder
 | 28 | `256MiB` | 标准 `mktorrent 1.1` 最大值 |
 | 29–30 | `512MiB–1GiB` | 扩展分支最大值（标准 `mktorrent 1.1` 不支持） |
 
+### 5. 公开种子（BT）自动获取最佳公开 Tracker 与磁力链接自动显示
+
+`v1.0.11` 起，仅在 **BT 公开种子（`IS_PRIVATE="0"`，如传入 `-P`/`--public` 或在主菜单 `[7]` 设为 BT）** 制种且本地前置校验（源路径可读性、分片指数、`mktorrent` 与输出目录可写性）全部通过后，启用自动最佳公开 Tracker 获取与制种后磁力链接自动显示；**PT 私人种子（`IS_PRIVATE="1"`，默认）绝不询问/拉取公开 Tracker，也绝不显示磁力链接**。
+
+- **交互式 S9 / S10 流程与非交互规则**：
+  - **S9（未配置 Tracker）**：交互询问是否自动获取 1 条最佳公开 Tracker（`Y/n`，默认 `y`）；选 `y` 自动拉取并仅作用于本次制种，选 `n` 或遇 EOF（如 `</dev/null`）生成无 Tracker（纯 DHT）公开种子，输入非法则报错取消并返回 `1`。
+  - **S10（已配置或缓存 Tracker）**：
+    - **S10a（疑似包含私有 PT Passkey）**：当缓存/配置的 `TRACKER_URL` 命中 `passkey=`、`authkey=`、`torrent_pass=`、`secret=`、`announce_key=` 或 `/passkey/`（不区分大小写）时，输出黄色安全警告并默认引导（`Y/n`，默认 `y`）忽略上述地址临时获取公开 Tracker；若选择 `n`、输入非法或遇 EOF，**严格失败关闭（返回 `1`）**，绝不将疑似私有 Passkey 写入公开种子与磁力链接。
+    - **S10b（普通未命中私有特征的已配置 Tracker）**：询问是否临时替换为自动获取的公开 Tracker（`y/N`，默认 `n`）；回车/`n`/EOF 沿用已配置地址，选 `y` 临时替换，非法输入取消返回 `1`。
+  - **CLI 与非交互（`-y` / `--yes`）**：传 `--auto-public-tracker` 自动获取公开 Tracker（忽略缓存；与 PT 默认/`-p` 及显式 `-a/--announce` 均前置报错互斥）；仅传 `-P -y`（未传 `--auto-public-tracker` 与 `-a`）时不发起意外外网请求——未设 Tracker 时生成纯 DHT 公开种子，若缓存命中疑似私有 PT Passkey 则**严格失败关闭（返回 `1`）**。
+- **PT Passkey 隔离与配置缓存零污染**：
+  - 自动获取的公开 Tracker 仅保存在局部变量 `effective_tracker` 中并通过参数透传给 `build_mktorrent_args`，**绝不修改全局 `TRACKER_URL`，也不污染 `$XDG_CACHE_HOME/seeder_improved/config.conf`**（原有 PT 私有 Tracker 配置完整保留）。
+  - 生成无 Tracker（纯 DHT）公开种子时显式传空串并彻底省略 `mktorrent` 的 `-a` 参数（绝不回退读取全局 `TRACKER_URL`，也绝不传入畸形的 `-a ""`）。
+- **单条严格过滤与 jsDelivr 镜像回退**：
+  - 默认通过强制 HTTPS TLS 1.2+（连接超时 8s、总超时 15s，`curl` 优先、`wget` 回退）拉取 `https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_best.txt`；主源不可达或列表无有效条目时自动回退至 jsDelivr 镜像 `https://cdn.jsdelivr.net/gh/ngosang/trackerslist@master/trackers_best.txt`（通过 `SEEDER_PUBLIC_TRACKER_LIST_URL` 自定义非空主源时自动禁用内置回退，通过 `SEEDER_PUBLIC_TRACKER_FALLBACK_URL=""` 亦可显式禁用回退）。
+  - 列表解析器严格剥离首行 UTF-8 BOM、`\r` 与首尾空白，跳过空行、`#` 注释、超长行（`>2048` 字节）、含内部空白或控制字符的行，以及含英文逗号 `,` 的行（防止被 `mktorrent -a` 拆分为多条 Tracker），仅白名单放行 `udp://`、`http://`、`https://` 并校验合法主机/端口（支持 IPv6），**严格只取第 1 条合法 Tracker**。
+- **拉取失败降级策略**：
+  - **交互模式**：原 Tracker 为空或命中疑似私有 Passkey（禁止回退原私有地址）时，询问是否降级生成无 Tracker（纯 DHT）公开种子或取消制种（默认 `n` 取消）；原 Tracker 为普通公开地址时，提供 `[1=生成无 Tracker（纯 DHT）公开种子 / 2=回退使用原配置 Tracker / 0=取消制种，默认0]`。
+  - **CLI `--auto-public-tracker` 模式**：默认**严格失败关闭（退出码 `1`）**；附加 `--allow-trackerless-fallback` 或设置 `SEEDER_ALLOW_TRACKERLESS_FALLBACK=1` 时，自动降级为无 Tracker（纯 DHT）公开种子并继续（返回 `0`）。若宿主机老旧版本 `mktorrent` 不支持省略 `-a`，失败诊断会明确提示原因。
+- **三级二进制安全磁力链接（Magnet URI）与 `InfoHash` 自动显示 + BEP 27 防线**：
+  - 仅在 BT 公开种子原子发布 `.torrent` 成功并清除实时进度条（`progress_ui_clear`）后立即计算，并在 `progress_ui_summary` 汇总内（分隔线与交互暂停前，避免返回主菜单清屏吞掉输出）输出 `Tracker`、40 位小写十六进制 `InfoHash` 与**独立无缩进无 ANSI 转义码的整行** `magnet:?xt=urn:btih:...`（`dn=` 优先取 `info.name.utf-8` 回退 `info.name` 并执行 RFC 3986 编码，`tr=` 合并 `announce` 与 `announce-list` 保序去重；纯 DHT 种子不输出 `&tr=`），便于终端三击复制或 `grep '^magnet:?xt=urn:btih:'` 直接提取。
+  - **三级零新增依赖互斥引擎**（二进制安全免疫 `info.pieces` 中的 `\x00` 空字节与非 UTF-8 字节）：
+    1. **Tier 1（首选 `python3`）**：仅用 Python 3 标准库（`hashlib` + `memoryview` 零拷贝 + `urllib.parse`）单遍严格解析 Bencode 原始字节切片；
+    2. **Tier 2（无 `python3` 时自动回退 `perl`）**：以 `:raw` 纯字节模式解析，优先 **Tier 2a**（`Digest::SHA` 零子进程）；缺少 `Digest::SHA` 时自动走 **Tier 2b**（原始 `info` 字节切片落入安全托管的临时文件，依次交由 `sha1sum` / `shasum -a 1` / `openssl dgst -sha1` 计算 SHA-1 并即时删除临时文件，杜绝管道死锁）；
+    3. **Tier 3（优雅跳过）**：环境既无 `python3` 也无可用 `perl`（或 `perl` 缺 `Digest::SHA` 且系统无上述三类 SHA-1 工具）时返回 `127`，输出友好跳过提示，**不阻断制种且退出码保持 `0`**。
+  - **BEP 27 `info.private == 1` 纵深守卫**：底层 `extract_torrent_magnet` 独立校验种子 Bencode 字典中的 `info.private == 1`，命中即拒绝输出并返回退出码 `2`（且 Tier 1 返回 `2` 或 `1` 时绝不降级重试 Perl），与上层 `IS_PRIVATE="1"` 隔离形成双重防泄保护。
+
 ---
 
 ## 文件上传与在线自更新
@@ -445,7 +472,7 @@ seeder
 
 ### 2. 全量 CLI 参数参考表
 
-> 与 `seeder_improved.sh`（v1.0.10）`parse_arguments` 全部 55 个长选项、9 个短选项、2 个子命令及位置参数 100% 一致。
+> 与 `seeder_improved.sh`（v1.0.11）`parse_arguments` 全部 57 个长选项、9 个短选项、2 个子命令及位置参数 100% 一致。
 
 #### 目录与路径选项
 
@@ -461,10 +488,12 @@ seeder
 
 | 参数 | 说明 | 示例 |
 |------|------|------|
-| `-a, --announce URL` | 设置 Tracker Announce 地址 | `-a http://tracker.example.com/announce` |
+| `-a, --announce URL` | 设置 Tracker Announce 地址（与 `--auto-public-tracker` 互斥） | `-a http://tracker.example.com/announce` |
 | `-l, --piece-length, --piece-size SIZE\|auto` | 设置分片大小指数（`14–30` 十进制整数，不含前导零；标准 `mktorrent 1.1` 支持 `15–28`，扩展分支支持 `14–30`）或 `auto` 恢复自动优化（默认 `18–26`，目标约 20,000 片） | `-l 20` 或 `-l auto` |
 | `-p, --private` | 设置为 PT 私人种子（默认） | `-p` |
-| `-P, --public` | 设置为 BT 公开种子 | `-P` |
+| `-P, --public` | 设置为 BT 公开种子（制种支持自动获取最佳公开 Tracker 与制种后自动显示磁力链接） | `-P` |
+| `--auto-public-tracker` | BT 公开制种自动获取 1 条最佳公开 Tracker（需配合 `-P`/`--public`，与 `-p`/默认 PT 及 `-a`/`--announce` 均冲突报错；忽略且不修改磁盘缓存中的 `TRACKER_URL`） | `--auto-public-tracker` |
+| `--allow-trackerless-fallback` | 配合 `--auto-public-tracker`：公开 Tracker 列表拉取或解析失败时降级生成无 Tracker（纯 DHT）公开种子并继续（替代默认失败关闭退出码 `1`） | `--allow-trackerless-fallback` |
 | `--progress` | 开启制种与作图实时进度条（默认） | `--progress` |
 | `--no-progress` | 关闭实时进度条 | `--no-progress` |
 | `--include-thumbs` | 制种时包含缩略图目录（非交互指定） | `--include-thumbs` |
@@ -504,7 +533,7 @@ seeder
 
 | 参数 | 说明 | 示例 |
 |------|------|------|
-| `-y, --yes` | 非交互模式下自动确认常规提示（**不**自动放行 `.torrent` 公开上传，也**不**绕过 SHA-256 校验失败） | `-y` |
+| `-y, --yes` | 非交互模式下自动确认常规提示（**不**自动放行 `.torrent` 公开上传，**不**绕过 SHA-256 校验失败，亦**不**放行缓存中疑似含私有 PT Passkey 的地址写入 BT 公开种子） | `-y` |
 | `--allow-public-upload` | 允许在非交互模式下将 `.torrent` 上传至公开暂存服务 | `--allow-public-upload` |
 | `--no-cache` | 本次运行不读取也不写入配置缓存 | `--no-cache` |
 | `--save-config` | 将当前命令行配置写入持久化缓存（默认一次性 CLI 不覆盖缓存；写入失败返回退出码 `1`） | `--save-config` |
@@ -546,36 +575,41 @@ seeder -a http://tracker.example.com/announce --generate-torrent
 # 2. 对单个视频文件生成私人种子并显示进度
 seeder /path/to/movie.mkv -a http://tracker.example.com/announce --private --progress --generate-torrent
 
-# 3. 若目标目录字面名为 install，使用 ./install 或 -d install 消歧
+# 3. 制作 BT 公开种子并自动获取 1 条最佳公开 Tracker（制种完成后自动显示 InfoHash 与磁力链接，不污染缓存中的 PT Tracker）
+seeder -d /path/to/videos -P --auto-public-tracker --generate-torrent
+# 拉取失败时如需自动降级为无 Tracker（纯 DHT）公开种子继续制种：
+seeder -d /path/to/videos -P --auto-public-tracker --allow-trackerless-fallback --generate-torrent
+
+# 4. 若目标目录字面名为 install，使用 ./install 或 -d install 消歧
 seeder ./install --generate-thumbnails --thumb-mode detailed
 
-# 4. 兼容 v1.0.4 习惯：复用缓存目录并恢复自动分片优化
+# 5. 兼容 v1.0.4 习惯：复用缓存目录并恢复自动分片优化
 seeder --use-cached-dir -l auto --generate-torrent
 
-# 5. 生成 PotPlayer 风格静态 4×4 缩略图（紧凑半帧高 0.50× 顶栏 + 内置矢量 Logo + 右下时间戳 + 2048px 目标宽）
+# 6. 生成 PotPlayer 风格静态 4×4 缩略图（紧凑半帧高 0.50× 顶栏 + 内置矢量 Logo + 右下时间戳 + 2048px 目标宽）
 seeder /path/to/videos --generate-thumbnails --thumb-mode detailed \
   --logo builtin --timestamp-pos bottom-right --thumb-width 2048
 
-# 6. 制作单段精彩动图（GIF：起点+时长；WebP：起点~终点）
+# 7. 制作单段精彩动图（GIF：起点+时长；WebP：起点~终点）
 seeder -d /path/to/videos --generate-gif --gif-video movie.mp4 \
   --gif-start 00:15 --gif-duration 5 --gif-format gif --gif-width 480 --gif-fps 12 --gif-max-mb 5
 seeder /path/to/movie.mp4 --generate-gif --gif-start 01:02 --gif-end 01:08 --gif-format webp
 
-# 7. 批量制作 4×4（或自定义 3×3）动图拼图
+# 8. 批量制作 4×4（或自定义 3×3）动图拼图
 seeder /path/to/videos --generate-gif-grid --gif-grid 4x4 --gif-clip-sec 2.0 --gif-format gif
 seeder /path/to/videos --generate-gif-grid --gif-grid 3x3 --gif-format webp --gif-no-header
 
-# 8. 完整一站式流水线（静态图 + 动图拼图 + 排除缩略图制种 + 仅上传静态图排除 gif/）
+# 9. 完整一站式流水线（静态图 + 动图拼图 + 排除缩略图制种 + 仅上传静态图排除 gif/）
 seeder --no-cache /path/to/videos -a http://tracker.example.com/announce \
   --generate-thumbnails --thumb-mode both \
   --generate-gif-grid --gif-format gif \
   --generate-torrent --exclude-thumbs \
   --upload-thumbs --upload-exclude-gif
 
-# 9. 非交互上传种子文件（必须显式传入 --allow-public-upload 确认 Passkey 风险）
+# 10. 非交互上传种子文件（必须显式传入 --allow-public-upload 确认 Passkey 风险）
 seeder /path/to/videos -t /path/to/torrents --upload-torrent --allow-public-upload
 
-# 10. 在线自更新（默认从 GitHub Releases 下载并自动强制校验 SHA-256；也可显式固定 64 位可信哈希）
+# 11. 在线自更新（默认从 GitHub Releases 下载并自动强制校验 SHA-256；也可显式固定 64 位可信哈希）
 seeder --update
 SEEDER_TRUSTED_UPDATE_SHA256="<64位十六进制SHA256>" seeder --update
 ```
@@ -622,7 +656,7 @@ SEEDER_TRUSTED_UPDATE_SHA256="<64位十六进制SHA256>" seeder --update
 | 19 | `GIF_GRID_SPEC` | `4x4` | 动图拼图默认网格行列（`1<=R,C<=6` 且 `2<=R*C<=25`） |
 | 20 | `GIF_CLIP_SEC` | `2.0` | 动图拼图默认每格片段时长（`0.5–5.0` 秒） |
 
-### 3. 全部 18 项环境变量（`SEEDER_*` 与 `XDG_*`）
+### 3. 全部 21 项环境变量（`SEEDER_*` 与 `XDG_*`）
 
 | # | 环境变量 | 默认值 / 行为 | 说明 |
 |---|----------|---------------|------|
@@ -644,6 +678,9 @@ SEEDER_TRUSTED_UPDATE_SHA256="<64位十六进制SHA256>" seeder --update
 | 16 | `XDG_BIN_HOME` | `${HOME}/.local/bin` | 自定义用户级 `--install` 默认命令安装目录（显式设置时优先于 `root` 智能默认系统级规则） |
 | 17 | `XDG_CONFIG_HOME` | `${HOME}/.config` | 自定义用户配置根目录（脚本仅只读探测可选自定义覆写 `$XDG_CONFIG_HOME/seeder_improved/logo.png`，绝不自动写入 Logo 文件） |
 | 18 | `XDG_CACHE_HOME` | `${HOME}/.cache` | 自定义缓存根目录（配置文件与持久字体分别位于 `$XDG_CACHE_HOME/seeder_improved/config.conf` 与 `fonts/`） |
+| 19 | `SEEDER_PUBLIC_TRACKER_LIST_URL` | `https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_best.txt` | 公开种子（BT）自动获取最佳公开 Tracker 的 HTTPS 列表主源（必须为 `https://`）；**显式设置为自定义非空 HTTPS 地址时自动禁用内置默认镜像回退**（便于本地 HTTPS Mock 测试或自建镜像） |
+| 20 | `SEEDER_PUBLIC_TRACKER_FALLBACK_URL` | `https://cdn.jsdelivr.net/gh/ngosang/trackerslist@master/trackers_best.txt` | 主源拉取或解析失败时的 HTTPS 镜像回退地址（仅在未自定义 `SEEDER_PUBLIC_TRACKER_LIST_URL` 时启用）；**显式设为空串 `""` 可禁用回退** |
+| 21 | `SEEDER_ALLOW_TRACKERLESS_FALLBACK` | `0` | 设为 `1` 时等效 CLI `--allow-trackerless-fallback`：当 `--auto-public-tracker` 拉取最佳公开 Tracker 失败时，允许降级生成无 Tracker（纯 DHT）公开种子并继续（默认 `0` 为严格失败关闭） |
 
 > 附注：
 > - 内部交接与测试辅助变量：`SEEDER_CLEANUP_EPHEMERAL_DIR` 为在线临时启动 `exec` 切换本地时的内部一次性清理交接变量（新进程启动后立即安全校验清理并 `unset`）；`SEEDER_PACMAN_SYNC_DIR` 默认 `/var/lib/pacman/sync`，仅用于判断 Arch `pacman` 是否需先同步索引及测试注入。
@@ -704,11 +741,11 @@ SEEDER_TRUSTED_UPDATE_SHA256="<64位十六进制SHA256>" seeder --update
 
 ### 1. 安全机制与重要提醒
 
-1. **Tracker 地址必填**：必须设置有效的 Tracker Announce URL 才能生成可用种子。
-2. **私有种子 Passkey 防护**：私有 `.torrent` 含有个人 Passkey，避免在不可信网络传播；非交互上传必须显式传入 `--allow-public-upload` 或 `SEEDER_ALLOW_PUBLIC_UPLOAD=1`，仅 `-y` 会被拒绝。
+1. **Tracker 要求与 PT/BT 隔离**：PT 私人种子（默认）必须设置有效的 Tracker Announce URL；BT 公开种子（`-P`/`--public`）支持制种时自动获取 1 条最佳公开 Tracker 或生成无 Tracker（纯 DHT）公开种子，且单次获取的公开 Tracker 绝不覆盖持久化配置缓存中的 PT `TRACKER_URL`。
+2. **私有种子 Passkey 防护**：私有 `.torrent` 含有个人 Passkey，避免在不可信网络传播；非交互上传 `.torrent` 必须显式传入 `--allow-public-upload` 或 `SEEDER_ALLOW_PUBLIC_UPLOAD=1`（仅 `-y` 会被拒绝）；在 BT 公开模式下若缓存中残留疑似含私有 Passkey 的 `TRACKER_URL`，交互模式弹出黄色警示并在拒绝/EOF 时失败关闭，非交互 `-y` 直接失败关闭；PT 私人种子绝不展示磁力链接，且底层内置 BEP 27 `info.private == 1` 二次拒出守卫。
 3. **零静默提权**：系统级安装（`--system`）、只读系统副本更新（`sudo seeder --update`）绝不静默调用 `sudo`；主菜单 `[11]` 一键安装依赖通过唯一门禁 `run_pkg_manager_cmd` 强制预览全部命令并经用户显式输入 `y` 确认（默认 `n`）方可提权，且 macOS `brew` 严禁 `sudo` 并拒绝以 `root` 运行。
-4. **缓存与沙盒安全**：缓存目录强制 `0700`、缓存文件强制 `0600`，拒绝软链及非当前用户属主/组可写路径；所有临时沙盒与内置矢量 Logo 渲染中间文件退出时自动清理，绝不落盘用户系统目录。
-5. **网络传输、完整性校验与磁盘空间**：上传、在线自更新及首次下载字体缓存均强制 HTTPS TLS 1.2+ 且设有超时（`curl` 启用 `--proto '=https' --proto-redir '=https'` 杜绝重定向降级），官方 `--update` 默认启用失败关闭的 GitHub Releases SHA-256 自动校验；临时分享文件仅保存 10 分钟；请确保临时目录具备足够空间存放静态/动态拼图及 `7z` 分卷包。
+4. **缓存与沙盒安全**：缓存目录强制 `0700`、缓存文件强制 `0600`，拒绝软链及非当前用户属主/组可写路径；所有临时沙盒、公开 Tracker 列表临时文件、Perl Tier 2b `info` 切片临时文件与内置矢量 Logo 渲染中间文件退出时自动清理，绝不落盘用户系统目录。
+5. **网络传输、完整性校验与磁盘空间**：上传、在线自更新、公开 Tracker 列表拉取（含 jsDelivr 回退，连接超时 8s / 总超时 15s）及首次下载字体缓存均强制 HTTPS TLS 1.2+ 且设有超时（`curl` 启用 `--proto '=https' --proto-redir '=https'` 杜绝重定向降级），官方 `--update` 默认启用失败关闭的 GitHub Releases SHA-256 自动校验；临时分享文件仅保存 10 分钟；请确保临时目录具备足够空间存放静态/动态拼图及 `7z` 分卷包。
 
 ### 2. 常见问题（FAQ）
 
@@ -742,6 +779,16 @@ SEEDER_TRUSTED_UPDATE_SHA256="<64位十六进制SHA256>" seeder --update
     - **已装有系统中文字体**：直接使用系统字体零下载渲染中文；
     - **无系统中文字体且可联网**：自动单次下载并持久化缓存 `LXGWWenKai-Regular.ttf` 至 `${XDG_CACHE_HOME:-~/.cache}/seeder_improved/fonts/`，随后通过 `libass` `:fontsdir=.` 渲染清晰中文（后续离线也可永久复用，且绝不在 `$THUMBS_DIR` 残留字体文件）；若网络需走镜像可配置 `SEEDER_FONT_DOWNLOAD_URL`；
     - **无系统中文字体且完全离线（或设置 `SEEDER_FONT_DOWNLOAD_URL=""`）**：自动优雅降级为英文 ASCII 标签（`File` / `Size` / `Resolution` / `Duration`）并输出一次性黄色提示，避免渲染 `□□□` 乱码；如需恢复中文显示，可安装系统字体（如 `sudo apt install -y fonts-wqy-zenhei` 或 `fonts-noto-cjk`）、联网运行一次完成字体缓存，或通过 `SEEDER_FONT_PATH=/path/to/font.ttf` 手动指定本地中文字体。
+13. **为什么 PT 私人种子制种完成后不自动显示磁力链接（Magnet URI）？**
+    出于 PT 站规与账号安全双重考量：
+    - 绝大多数私有 PT 站严格禁止通过 DHT / PEX / Magnet 磁力链接分发种子；
+    - 私有 PT 种子的 `announce` 内含用户个人敏感 `Passkey`，在终端直接打印携带 `&tr=` 的磁力链接极易在截屏、录屏、远程协作或日志采集中导致 Passkey 泄露与账号封禁；
+    - 脚本在 `IS_PRIVATE="1"`（PT 默认模式）下既不会询问/附加公开 Tracker，也不会计算或显示磁力链接，且底层 `extract_torrent_magnet` 额外校验 Bencode `info.private == 1`（BEP 27），命中即返回退出码 `2` 拒绝输出。仅当明确切换为 BT 公开种子（`-P` / `--public` 或主菜单 `[7]` 设为 BT）时才会自动展示 `InfoHash` 与磁力链接。
+14. **服务器未安装 `python3` 时，BT 公开种子制种后还能自动生成并显示磁力链接吗？**
+    可以。脚本坚持**零新增强制依赖**，磁力链接计算采用三级二进制安全互斥引擎（避免纯 Bash 变量因 `.torrent` `info.pieces` 中的 `\x00` 空字节截断/丢失而算错 InfoHash）：
+    - **Tier 1（首选 `python3`）**：仅使用 Python 3 标准库（`hashlib` + `memoryview` + `urllib.parse`）严格解析 Bencode 并计算 `InfoHash` 与 RFC 3986 编码的 Magnet URI；
+    - **Tier 2（无 `python3` 自动回退 `perl`）**：以 `:raw` 纯字节模式解析，优先走 **Tier 2a**（内置 `Digest::SHA` 零子进程）；若极简发行版（如部分 RHEL/Rocky/Alma 容器）缺少 `perl-Digest-SHA`，自动切换 **Tier 2b**（将原始 `info` 字节切片写入安全托管的临时文件，依次调用 `sha1sum`、`shasum -a 1` 或 `openssl dgst -sha1` 计算 SHA-1 并即时清理临时文件，结果与 Tier 1 逐字节一致且无管道死锁）；
+    - **Tier 3（均不可用时优雅降级）**：当环境同时缺少 `python3` 与可用 `perl`（或 `perl` 缺失 `Digest::SHA` 且系统无 `sha1sum`/`shasum`/`openssl`）时返回 `127`，在制种汇总中输出非阻塞跳过提示，`.torrent` 文件正常生成且退出码仍为 `0`。
 
 ---
 

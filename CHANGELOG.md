@@ -8,6 +8,35 @@
 
 ---
 
+## [1.0.11] - 2027-01-01
+
+### 新增
+
+- **公开种子（BT）自动获取一条最佳公开 Tracker（`REQ-BT-01`）**：
+  - 在制作公开 BT 种子（`IS_PRIVATE="0"`）且通过源路径、分片、依赖与输出目录前置校验后，交互模式自动询问是否联网获取一条最佳公开 Tracker（区分 `TRACKER_URL` 为空与已有配置场景，并支持跳过以生成无 Tracker 纯 DHT 公开种子；菜单 `[7]` 同步支持输入 `none`/`clear` 清空 Tracker 并补充公开种子提示）。
+  - 新增 `parse_first_valid_public_tracker()` 与 `fetch_best_public_tracker()`：复用 `download_file()`（向后兼容扩展可选超时参数 `[max_time=300] [connect_timeout=15]`，拉取列表采用 `15s/8s` 短超时并保持 HTTPS / TLS 1.2 强制校验）从主源 `https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_best.txt` 拉取列表，主源失败时自动回退至 jsDelivr 镜像 `https://cdn.jsdelivr.net/gh/ngosang/trackerslist@master/trackers_best.txt`；严格过滤 UTF-8 BOM、CRLF、空行、`#` 注释、内部空白/控制字符、非白名单协议与英文逗号 `,`（防 `mktorrent -a` 单行注入多 Tracker），仅校验并提取**第 1 条**合法 `udp://` / `http://` / `https://` 地址。
+  - 新增 CLI 标志 `--auto-public-tracker`（BT 公开制种自动拉取 1 条最佳公开 Tracker，默认拉取失败严格失败关闭）与 `--allow-trackerless-fallback`（允许拉取失败时降级生成无 Tracker 纯 DHT 公开种子）；新增 3 项环境变量 `SEEDER_PUBLIC_TRACKER_LIST_URL`（自定义非空地址时自动禁用默认镜像回退）、`SEEDER_PUBLIC_TRACKER_FALLBACK_URL`（显式设为空串 `""` 可禁用回退）与 `SEEDER_ALLOW_TRACKERLESS_FALLBACK`。
+- **公开种子制种完成后自动显示磁力链接与 `InfoHash`（`REQ-BT-02`）**：
+  - 公开 BT 种子原子发布 `.torrent` 成功后，先清理原地进度条（`progress_ui_clear`），再于 `progress_ui_summary` 汇总内展示本次 `Tracker`、40 位小写十六进制 `InfoHash` 以及独立整行、无前导空格与无 ANSI 转义码的 RFC 3986 编码 `magnet:?xt=urn:btih:...` 链接（位于交互暂停之前防清屏吞掉输出，便于直接三击复制或脚本提取；纯 DHT 无 Tracker 种子绝不附加空 `&tr=`）。
+  - 新增零新增强制依赖、二进制安全（完整免疫 `info.pieces` 中 `\x00` 字节与非 UTF-8 字节）的 `extract_torrent_magnet()` 三级互斥引擎：Tier 1 优先采用 `python3` 标准库严格 Bencode 解析（`MAX_DEPTH=64`、`memoryview` 零拷贝 SHA-1、`name.utf-8` 优先回退 `name`、`announce` + `announce-list` 保序去重）；无 `python3` 时自动启用 Tier 2 `perl` 纯字节 `:raw` 解析（Tier 2a 优先 `Digest::SHA`，缺失时自动走 Tier 2b 隔离临时文件 + `sha1sum` / `shasum -a 1` / `openssl dgst -sha1` 规避管道死锁）；两者均不可用时走 Tier 3 优雅降级（返回 `127` 并输出非阻塞提示，制种仍正常返回 `0`）。
+
+### 安全与兼容
+
+- **PT 私人种子安全隔离与持久化配置零污染（`REQ-BT-03`）**：
+  - 严守 PT 红线：`IS_PRIVATE="1"` 时绝不询问或附带公开 Tracker、绝不计算或显示磁力链接；CLI 传入 `--auto-public-tracker` 但处于 PT 模式或同时显式指定 `-a/--announce` 时在 `parse_arguments()` 前置报错拒绝并在 `generate_torrent()` 入口二次断言防御；底层 `extract_torrent_magnet()` 内置 BEP 27 `info.private == 1` 纵深防泄守卫（返回退出码 `2` 且引擎互斥绝不回退重试）。
+  - 新增 `is_likely_private_tracker_url()` 启发式识别常见私有站鉴权参数（`passkey=`、`authkey=`、`torrent_pass=`、`secret=`、`announce_key=`、`/passkey/`）：BT 公开制种检测到缓存中的疑似私有地址时，交互模式输出黄色告警并默认引导临时替换（禁止回退使用疑似私有地址，且拒绝/EOF/非法输入严格失败关闭），非交互 `-y` 模式直接失败关闭以杜绝 Passkey 误泄。
+  - 公开制种自动获取的公开 Tracker 仅存于局部变量 `effective_tracker` 透传给 `build_mktorrent_args()`，**绝不修改**全局 `TRACKER_URL` 或覆盖磁盘配置缓存 `config.conf`。
+- **纯 DHT 无 Tracker 兼容、Bash 3.2+ 与既有契约保障**：
+  - 改造 `build_mktorrent_args()` 支持可选第 2 参数 `effective_tracker`（按参数个数严格区分未传参回退与显式空串 `""`，纯 DHT 场景彻底省略 `-a` 而不回退全局 `TRACKER_URL`）；无 Tracker 制种遇到老旧 `mktorrent` 强制要求 `-a` 报错时补充清晰诊断提示。
+  - 非交互 `-y` 模式在未配置 Tracker 且未传 `--auto-public-tracker` 时零意外外网请求，直接生成纯 DHT 公开种子；所有新增代码严格保持 Bash 3.2+ 兼容与 `register_temp_path`/`remove_temp_path` 临时文件全路径清理，新增无值布尔标志不进入 `main()` 预扫描 `skip_next=1` 白名单。
+
+### 文档与测试
+
+- **版本号升级与文档同步（`REQ-BT-DOC`）**：升级脚本版本号 `SCRIPT_VERSION` 至 `1.0.11`，同步更新 `show_help()`、`show_current_settings()`、[README.md](README.md)、[USAGE.md](USAGE.md)（补充公开种子自动最佳公开 Tracker 与磁力链接章节、CLI 标志与示例、环境变量表扩展至 21 项及 PT/无 `python3` 磁力 FAQ）与本变更日志。
+- **新增 v1.0.11 公开种子 Tracker 与磁力链接回归测试**：新增 `tests/test_v111_bt_tracker_magnet.sh` 自动化回归测试套件（基于本地自签 HTTPS Mock 服务与隔离 `/tmp` 沙盒、零公网依赖），覆盖 `TC-01`–`TC-19` 全量场景（含 BT 交互与非交互分支、PT Passkey 隔离与缓存零污染、BEP 27 `rc=2` 守卫与引擎互斥、列表畸形与逗号注入过滤、镜像回退与失败降级、中文/特殊符号/`\x00` 字节种子磁力精度、Tier 1 `python3` / Tier 2a+2b `perl` / Tier 3 全链路验证及静态 Bash 3.2+ 扫描）。
+
+---
+
 ## [1.0.10] - 2027-01-01
 
 ### 修复
