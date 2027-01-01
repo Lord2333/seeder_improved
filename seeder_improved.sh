@@ -11,7 +11,7 @@ SEEDER_INVOKED_CMD="$SCRIPT_INVOKED_PATH"
 # ========================================
 # 版本信息
 # ========================================
-SCRIPT_VERSION="1.0.6"
+SCRIPT_VERSION="1.0.7"
 SCRIPT_APP_ID="seeder_improved"
 SEEDER_GITHUB_RAW_URL_CUSTOM="0"
 if [ -n "${SEEDER_GITHUB_RAW_URL:-}" ]; then
@@ -21,6 +21,7 @@ GITHUB_RAW_URL="${SEEDER_GITHUB_RAW_URL:-https://raw.githubusercontent.com/Lord2
 SHORT_DOMAIN_URL="${SEEDER_SHORT_DOMAIN_URL-https://si.j8.pics}"
 SEEDER_EPHEMERAL_LAUNCH="${SEEDER_EPHEMERAL_LAUNCH:-0}"
 SEEDER_LAUNCH_ORIGIN="${SEEDER_LAUNCH_ORIGIN:-}"
+SEEDER_EPHEMERAL_TMPDIR="${SEEDER_EPHEMERAL_TMPDIR:-}"
 GITHUB_REPO_URL="${SEEDER_GITHUB_REPO_URL:-https://github.com/Lord2333/seeder_improved}"
 # 可选的远程 SHA-256 文件地址。发布到 GitHub 后可配置为同目录下的 .sha256 文件。
 GITHUB_SHA256_URL="${SEEDER_GITHUB_SHA256_URL:-}"
@@ -359,6 +360,83 @@ parse_yes_no() {
     esac
 }
 
+# 判断当前是否以 root (UID=0) 身份运行
+is_root_user() {
+    [ "$(id -u 2>/dev/null || printf '1')" = "0" ]
+}
+
+# 判断目录是否已包含在当前 PATH 环境变量中（物理规范化比较）
+is_dir_in_path() {
+    local target_dir="$1"
+    local norm_target="" entry="" norm_entry=""
+    local -a path_entries=()
+
+    [ -n "$target_dir" ] || return 1
+    norm_target=$(normalize_path "$(safe_path "$target_dir")" 2>/dev/null) || norm_target="${target_dir%/}"
+    [ -n "$norm_target" ] || norm_target="/"
+
+    case ":${PATH:-}:" in
+        *":${target_dir}:"*|*":${norm_target}:"*)
+            return 0
+            ;;
+    esac
+
+    IFS=':' read -ra path_entries <<< "${PATH:-}"
+    for entry in "${path_entries[@]}"; do
+        [ -n "$entry" ] || continue
+        norm_entry=$(normalize_path "$(safe_path "$entry")" 2>/dev/null) || norm_entry="${entry%/}"
+        [ -n "$norm_entry" ] || norm_entry="/"
+        if [ "$norm_entry" = "$norm_target" ]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+# 头部省略超长路径（兼容 Bash 3.2+，无负偏移切片）
+truncate_path_head() {
+    local path="$1"
+    local max_len="${2:-40}"
+    local len=${#path}
+    local keep=0 offset=0
+
+    if (( len <= max_len )); then
+        printf '%s\n' "$path"
+        return 0
+    fi
+    keep=$(( max_len - 3 ))
+    (( keep < 1 )) && keep=1
+    offset=$(( len - keep ))
+    printf '...%s\n' "${path:offset}"
+}
+
+# 为 TTY 单行进度截断路径（确保不超终端列宽而折行破坏原地刷新，兼容 Bash 3.2+）
+truncate_path_for_tty() {
+    local path="$1"
+    local max_cols="${2:-60}"
+    local char_len=${#path}
+    local byte_len=0 keep_chars=0 offset=0
+
+    (( max_cols < 16 )) && max_cols=16
+    byte_len=$(LC_ALL=C printf '%s' "$path" | wc -c | tr -d '[:space:]')
+    if [[ "$byte_len" =~ ^[0-9]+$ ]] && (( byte_len <= max_cols )); then
+        printf '%s\n' "$path"
+        return 0
+    fi
+    if [[ "$byte_len" =~ ^[0-9]+$ ]] && (( byte_len == char_len )); then
+        keep_chars=$(( max_cols - 3 ))
+    else
+        keep_chars=$(( (max_cols - 3) / 2 ))
+    fi
+    (( keep_chars < 6 )) && keep_chars=6
+    if (( char_len <= keep_chars + 3 )); then
+        printf '%s\n' "$path"
+        return 0
+    fi
+    offset=$(( char_len - keep_chars ))
+    printf '...%s\n' "${path:offset}"
+}
+
 # 判断当前是否处于交互式 TTY 会话
 is_tty_interactive() {
     [ "${INTERACTIVE_MODE:-0}" = "1" ] && [ -t 0 ] && [ -t 1 ]
@@ -397,9 +475,242 @@ color_echo() {
     fi
 }
 
-# 显示分隔线
+# 行内着色（不换行，不改变纯文本视觉列宽）
+color_inline() {
+    local color_code="$1"
+    local text="$2"
+
+    if [ "$COLOR_SUPPORT" = "1" ]; then
+        printf '\033[%sm%s\033[0m' "$color_code" "$text"
+    else
+        printf '%s' "$text"
+    fi
+}
+
+# 显示主分隔线（56 列纯 ASCII，兼容各类终端不折行）
 show_separator() {
-    printf '%s\n' "=========================================="
+    printf '%s\n' "========================================================"
+}
+
+# 显示细分隔线（56 列纯 ASCII）
+show_thin_separator() {
+    printf '%s\n' "--------------------------------------------------------"
+}
+
+# ========================================
+# 极简实时进度 UI 引擎（2 行原地刷新 + 任务结束汇总 + 按 d 查看失败）
+# ========================================
+PROGRESS_UI_ACTIVE="0"
+PROGRESS_UI_DRAWN="0"
+PROGRESS_UI_LAST_COLS="80"
+PROGRESS_UI_SUPPRESS_LOGS="0"
+PROGRESS_UI_SUMMARY_SHOWN="0"
+PROGRESS_UI_MANAGED="0"
+PROGRESS_UI_BATCH_CUR="0"
+PROGRESS_UI_BATCH_TOTAL="0"
+LAST_TASK_ERROR=""
+ACTIVE_BG_PID=""
+
+progress_ui_init() {
+    local cols=""
+    PROGRESS_UI_DRAWN="0"
+    PROGRESS_UI_SUMMARY_SHOWN="0"
+    PROGRESS_UI_ACTIVE="0"
+
+    if [ "${SHOW_PROGRESS:-1}" = "1" ] && [ -t 1 ] && [ "${TERM:-dumb}" != "dumb" ]; then
+        PROGRESS_UI_ACTIVE="1"
+        cols=""
+        if command -v tput &>/dev/null; then
+            cols=$(tput cols 2>/dev/null || true)
+        fi
+        if ! [[ "$cols" =~ ^[1-9][0-9]*$ ]]; then
+            cols="${COLUMNS:-80}"
+        fi
+        if ! [[ "$cols" =~ ^[1-9][0-9]*$ ]]; then
+            cols=80
+        fi
+        (( cols < 40 )) && cols=40
+        (( cols > 200 )) && cols=200
+        PROGRESS_UI_LAST_COLS="$cols"
+    fi
+    return 0
+}
+
+progress_ui_render() {
+    local target_path="$1"
+    local verb="${2:-正在处理}"
+    local current="${3:-0}"
+    local total="${4:-1}"
+    local sub_percent="${5:-}"
+    local pct=0 bar_w=24 filled=0 empty=0 i=0
+    local filled_str="" empty_str="" display_path="" max_path_cols=60 bar_line=""
+
+    [ "$PROGRESS_UI_ACTIVE" = "1" ] || return 0
+
+    if ! [[ "$current" =~ ^[0-9]+$ ]]; then current=0; fi
+    if ! [[ "$total" =~ ^[0-9]+$ ]] || (( total <= 0 )); then total=1; fi
+
+    if [ -n "$sub_percent" ] && [[ "$sub_percent" =~ ^[0-9]+$ ]]; then
+        if (( total > 1 )); then
+            if (( current >= 1 )); then
+                pct=$(( ((current - 1) * 100 + 10#$sub_percent) / total ))
+            else
+                pct=0
+            fi
+        else
+            pct=$(( 10#$sub_percent ))
+        fi
+    else
+        pct=$(( (10#$current * 100) / total ))
+    fi
+    (( pct < 0 )) && pct=0
+    (( pct > 100 )) && pct=100
+
+    if (( PROGRESS_UI_LAST_COLS < 50 )); then
+        bar_w=16
+    fi
+    filled=$(( pct * bar_w / 100 ))
+    (( filled < 0 )) && filled=0
+    (( filled > bar_w )) && filled=$bar_w
+    empty=$(( bar_w - filled ))
+    for (( i = 0; i < filled; i++ )); do
+        filled_str="${filled_str}#"
+    done
+    for (( i = 0; i < empty; i++ )); do
+        empty_str="${empty_str}-"
+    done
+
+    max_path_cols=$(( PROGRESS_UI_LAST_COLS - 12 ))
+    (( max_path_cols < 20 )) && max_path_cols=20
+    display_path=$(truncate_path_for_tty "$target_path" "$max_path_cols")
+
+    if (( total > 1 )); then
+        printf -v bar_line '[%s%s] %3d%% (%d/%d)' "$filled_str" "$empty_str" "$pct" "$current" "$total"
+    else
+        printf -v bar_line '[%s%s] %3d%%' "$filled_str" "$empty_str" "$pct"
+    fi
+
+    if [ "$PROGRESS_UI_DRAWN" = "1" ]; then
+        printf '\r\033[1A\033[K%s %s\n\r\033[K%s' "$display_path" "$verb" "$bar_line"
+    else
+        printf '\r\033[K%s %s\n\r\033[K%s' "$display_path" "$verb" "$bar_line"
+        PROGRESS_UI_DRAWN="1"
+    fi
+    return 0
+}
+
+progress_ui_clear() {
+    if [ "$PROGRESS_UI_ACTIVE" = "1" ] && [ "$PROGRESS_UI_DRAWN" = "1" ]; then
+        printf '\r\033[K\033[1A\r\033[K'
+        PROGRESS_UI_DRAWN="0"
+    fi
+    return 0
+}
+
+progress_ui_record_failure() {
+    local fail_detail_file="$1"
+    local target_path="$2"
+    local reason="${3:-处理失败}"
+    local clean_reason=""
+
+    [ -n "$fail_detail_file" ] || return 0
+    clean_reason=$(printf '%s' "$reason" | tr '\r\n' '  ' | sed 's/[[:space:]]\{2,\}/ /g; s/^[[:space:]]*//; s/[[:space:]]*$//')
+    [ -n "$clean_reason" ] || clean_reason="处理失败"
+    printf '  - %s | %s\n' "$target_path" "$clean_reason" >> "$fail_detail_file"
+    return 0
+}
+
+progress_ui_summary() {
+    local action_label="${1:-任务}"
+    local ok_count="${2:-0}"
+    local fail_count="${3:-0}"
+    local fail_detail_file="${4:-}"
+    local extra_hint="${5:-}"
+    local key=""
+
+    progress_ui_clear
+    PROGRESS_UI_SUMMARY_SHOWN="1"
+
+    if ! [[ "$ok_count" =~ ^[0-9]+$ ]]; then ok_count=0; fi
+    if ! [[ "$fail_count" =~ ^[0-9]+$ ]]; then fail_count=0; fi
+
+    if (( fail_count <= 0 )); then
+        color_echo "32" "完成：成功 ${ok_count} 个  失败 0 个"
+        if [ -n "$extra_hint" ]; then
+            printf '%s\n' "$extra_hint"
+        fi
+        show_separator
+        if is_tty_interactive && [ "${AUTO_YES:-0}" != "1" ]; then
+            pause_and_continue
+        fi
+        return 0
+    fi
+
+    if is_tty_interactive && [ "${AUTO_YES:-0}" != "1" ]; then
+        color_echo "33" "完成：成功 ${ok_count} 个  失败 ${fail_count} 个  按 d 查看失败文件"
+        if [ -n "$extra_hint" ]; then
+            printf '%s\n' "$extra_hint"
+        fi
+        show_separator
+        IFS= read -r -n 1 -p "按 d 查看失败文件，按其他键返回: " key || true
+        printf '\n'
+        if [ "$key" = "d" ] || [ "$key" = "D" ]; then
+            show_thin_separator
+            color_echo "31" "失败文件明细 (${action_label}，共 ${fail_count} 个):"
+            if [ -n "$fail_detail_file" ] && [ -s "$fail_detail_file" ]; then
+                cat -- "$fail_detail_file"
+            else
+                printf '  (无详细错误日志)\n'
+            fi
+            show_thin_separator
+            pause_and_continue
+        fi
+    else
+        printf '完成：成功 %d 个  失败 %d 个\n' "$ok_count" "$fail_count"
+        if [ -n "$extra_hint" ]; then
+            printf '%s\n' "$extra_hint"
+        fi
+        if [ -n "$fail_detail_file" ] && [ -s "$fail_detail_file" ]; then
+            printf '失败文件明细 (%s，共 %d 个):\n' "$action_label" "$fail_count" >&2
+            cat -- "$fail_detail_file" >&2
+        fi
+    fi
+    return 0
+}
+
+# 从 mktorrent 输出日志解析最新哈希百分比（兼容 \r 与 \n 分隔）
+parse_mktorrent_progress_pct() {
+    local prog_log="$1"
+    local err_log="${2:-}"
+    local line="" hashed="" total="" pct=""
+
+    if [ -s "$prog_log" ]; then
+        line=$(tail -c 4096 -- "$prog_log" 2>/dev/null | LC_ALL=C tr '\r' '\n' | \
+            LC_ALL=C awk '/Hashed[[:space:]]+[0-9]+[[:space:]]+of[[:space:]]+[0-9]+/ { last=$0 } END { print last }')
+    fi
+    if [ -z "$line" ] && [ -n "$err_log" ] && [ -s "$err_log" ]; then
+        line=$(tail -c 4096 -- "$err_log" 2>/dev/null | LC_ALL=C tr '\r' '\n' | \
+            LC_ALL=C awk '/Hashed[[:space:]]+[0-9]+[[:space:]]+of[[:space:]]+[0-9]+/ { last=$0 } END { print last }')
+    fi
+    [ -n "$line" ] || return 1
+
+    read -r hashed total <<< "$(LC_ALL=C awk '{
+        for (i = 1; i <= NF; i++) {
+            if ($i == "Hashed" && (i + 3) <= NF && $(i + 2) == "of") {
+                print $(i + 1), $(i + 3)
+                exit
+            }
+        }
+    }' <<< "$line")"
+
+    if [[ "$hashed" =~ ^[0-9]+$ ]] && [[ "$total" =~ ^[1-9][0-9]*$ ]]; then
+        pct=$(( (10#$hashed * 100) / 10#$total ))
+        (( pct < 0 )) && pct=0
+        (( pct > 100 )) && pct=100
+        printf '%d\n' "$pct"
+        return 0
+    fi
+    return 1
 }
 
 # 获取文件大小（解引用符号链接且防护 '-' 开头路径）
@@ -578,12 +889,102 @@ remove_temp_path() {
 
 cleanup_temp_paths() {
     local path
+    if [ -n "${ACTIVE_BG_PID:-}" ]; then
+        kill "$ACTIVE_BG_PID" 2>/dev/null || true
+        ACTIVE_BG_PID=""
+    fi
     for path in "${TEMP_PATHS[@]}"; do
         if is_safe_temp_path "$path"; then
             rm -rf -- "$path"
         fi
     done
     TEMP_PATHS=()
+}
+
+# 严格校验在线临时启动目录（必须为 ${TMPDIR:-/tmp}/seeder_run.* 且非软链、不含受保护目标路径）
+is_safe_ephemeral_run_dir() {
+    local cand="$1"
+    local protect_path="${2:-}"
+    local safe_cand="" norm_cand="" parent_dir="" base_name=""
+    local tmp_base="" norm_tmp="" norm_sys_tmp=""
+
+    [ -n "$cand" ] || return 1
+    safe_cand=$(safe_path "$cand")
+    [ -d "$safe_cand" ] && [ ! -L "$safe_cand" ] || return 1
+
+    norm_cand=$(normalize_path "$safe_cand" 2>/dev/null) || return 1
+    is_safe_temp_path "$norm_cand" || return 1
+
+    base_name=$(basename -- "$norm_cand")
+    case "$base_name" in
+        seeder_run.?*) ;;
+        *) return 1 ;;
+    esac
+
+    parent_dir=$(dirname -- "$norm_cand")
+    tmp_base="${TMPDIR:-/tmp}"
+    norm_tmp=$(normalize_path "$(safe_path "$tmp_base")" 2>/dev/null) || norm_tmp="${tmp_base%/}"
+    norm_sys_tmp=$(normalize_path "/tmp" 2>/dev/null) || norm_sys_tmp="/tmp"
+    if [ "$parent_dir" != "$norm_tmp" ] && [ "$parent_dir" != "$norm_sys_tmp" ] && [ "$parent_dir" != "/tmp" ]; then
+        return 1
+    fi
+
+    if [ -n "$protect_path" ] && is_path_within "$protect_path" "$norm_cand"; then
+        return 1
+    fi
+    return 0
+}
+
+# 本地 exec 接管后，新进程入口立即安全清理前序在线临时启动目录
+cleanup_ephemeral_handoff_dir() {
+    local cleanup_dir="${SEEDER_CLEANUP_EPHEMERAL_DIR:-}"
+    local norm_dir=""
+
+    [ -n "$cleanup_dir" ] || return 0
+    unset SEEDER_CLEANUP_EPHEMERAL_DIR
+    if is_safe_ephemeral_run_dir "$cleanup_dir" "$SCRIPT_REAL_PATH"; then
+        norm_dir=$(normalize_path "$(safe_path "$cleanup_dir")" 2>/dev/null) || return 0
+        rm -rf -- "$norm_dir" 2>/dev/null || true
+    fi
+    return 0
+}
+
+# 从在线临时启动无缝切换（exec）至已安装的本地 seeder 脚本
+switch_to_installed_seeder() {
+    local target_path="$1"
+    local safe_target="" eph_dir="" norm_eph=""
+
+    [ -n "$target_path" ] || {
+        color_echo "31" "错误: 未指定要切换运行的本地 seeder 路径" >&2
+        return 1
+    }
+    safe_target=$(safe_path "$target_path")
+    if [ ! -f "$safe_target" ] || [ ! -x "$safe_target" ] || ! is_seeder_script_file "$safe_target"; then
+        color_echo "31" "错误: 目标文件不可执行或不属于 Seeder Improved，已拒绝切换: $target_path" >&2
+        return 1
+    fi
+
+    if [ -n "${SEEDER_EPHEMERAL_TMPDIR:-}" ] && is_safe_ephemeral_run_dir "$SEEDER_EPHEMERAL_TMPDIR" "$target_path"; then
+        eph_dir="$SEEDER_EPHEMERAL_TMPDIR"
+    elif [ -n "${SCRIPT_REAL_DIR:-}" ] && is_safe_ephemeral_run_dir "$SCRIPT_REAL_DIR" "$target_path"; then
+        eph_dir="$SCRIPT_REAL_DIR"
+    fi
+
+    if [ -n "$eph_dir" ]; then
+        norm_eph=$(normalize_path "$(safe_path "$eph_dir")" 2>/dev/null) || norm_eph=""
+        if [ -n "$norm_eph" ] && is_safe_ephemeral_run_dir "$norm_eph" "$target_path"; then
+            export SEEDER_CLEANUP_EPHEMERAL_DIR="$norm_eph"
+        fi
+    fi
+
+    # exec 不会触发当前进程 EXIT 陷阱，先清理已注册临时路径
+    cleanup_temp_paths
+    unset SEEDER_EPHEMERAL_LAUNCH SEEDER_LAUNCH_ORIGIN SEEDER_EPHEMERAL_TMPDIR
+
+    color_echo "32" "正在切换运行本地已安装的 seeder: $target_path ..."
+    exec "$target_path"
+    color_echo "31" "✗ 切换运行失败: $target_path" >&2
+    return 1
 }
 
 cache_dir_path() {
@@ -1088,6 +1489,22 @@ reset_config_defaults() {
 
 clear_config_cache() {
     local cache_file safe_cache had_cache=0
+    local confirm_reset="" parsed_reset=""
+
+    if [ "${AUTO_YES:-0}" != "1" ]; then
+        echo "即将清除磁盘配置缓存，并将当前会话的所有参数恢复为默认值。"
+        if ! IFS= read -rp "确认重置配置并清除缓存？(y/n，默认n): " confirm_reset; then
+            printf '\n'
+            echo "已取消重置配置"
+            pause_and_continue
+            return 0
+        fi
+        if ! parsed_reset=$(parse_yes_no "$confirm_reset" "n") || [ "$parsed_reset" != "y" ]; then
+            echo "已取消重置配置"
+            pause_and_continue
+            return 0
+        fi
+    fi
 
     cache_file=$(cache_file_path) || cache_file=""
     if [ -n "$cache_file" ]; then
@@ -1572,73 +1989,140 @@ format_logo_status_brief() {
 # 主菜单函数
 # ========================================
 
-# 主菜单（顶部常驻任务上下文状态栏，启动零递归扫描）
+# 查看 / 重置配置子菜单（方案 B 主菜单 [10]）
+config_view_or_reset_menu() {
+    local sub_choice=""
+    while true; do
+        clear_screen
+        show_separator
+        printf '  查看 / 重置配置\n'
+        show_separator
+        echo "  1. 查看当前完整配置"
+        echo "  2. 重置配置并清除磁盘缓存"
+        echo "  0. 返回主菜单"
+        show_separator
+        if ! IFS= read -rp "请选择操作 [0-2]: " sub_choice; then
+            printf '\n'
+            break
+        fi
+        case "$sub_choice" in
+            1) show_current_settings ;;
+            2) clear_config_cache ;;
+            0) break ;;
+            *)
+                echo "无效选择，请重新输入"
+                pause_and_continue
+                ;;
+        esac
+    done
+}
+
+# 主菜单（方案 B：双列三区全直达看板 0-14，严格 56 列无错位，顶部常驻任务与环境状态栏）
 main_menu() {
     local choice="" mode_badge="" kind_label="" torrent_mode_label=""
-    local tracker_brief="" logo_brief="" install_badge=""
+    local target_display="" tracker_state="" pt_bt_label=""
+    local dep_env_label="" dep_menu_badge="" cmd_env_label="" cmd_menu_badge=""
 
     INTERACTIVE_MODE="1"
     while true; do
         clear_screen
         analyze_source_path || true
         sync_torrent_dir_with_src
+        refresh_dependency_status
 
         mode_badge=$(format_launch_mode_badge)
         detect_install_status "seeder"
         if [ "$INSTALL_STATUS_USER_STATE" = "copy" ] || [ "$INSTALL_STATUS_USER_STATE" = "symlink" ] || \
             [ "$INSTALL_STATUS_SYSTEM_STATE" = "copy" ] || [ "$INSTALL_STATUS_SYSTEM_STATE" = "symlink" ]; then
-            install_badge="已安装"
+            cmd_env_label=$(color_inline "32" "已安装")
+            cmd_menu_badge=$(color_inline "32" "[已装]")
         elif [ "$INSTALL_STATUS_USER_STATE" = "foreign" ] || [ "$INSTALL_STATUS_SYSTEM_STATE" = "foreign" ]; then
-            install_badge="冲突"
+            cmd_env_label=$(color_inline "31" "冲突")
+            cmd_menu_badge=$(color_inline "31" "[冲突]")
         else
-            install_badge="未安装"
+            cmd_env_label=$(color_inline "33" "未安装")
+            cmd_menu_badge=$(color_inline "33" "[未装]")
         fi
-        kind_label=$(format_source_kind)
-        if [ "$TORRENT_DIR_MODE" = "fixed" ]; then
-            torrent_mode_label="固定目录"
+
+        if (( CORE_MISSING_COUNT > 0 )); then
+            if (( OPT_MISSING_COUNT > 0 )); then
+                dep_env_label=$(color_inline "33" "缺核${CORE_MISSING_COUNT}/选${OPT_MISSING_COUNT}")
+            else
+                dep_env_label=$(color_inline "33" "缺核${CORE_MISSING_COUNT}")
+            fi
+            dep_menu_badge=$(color_inline "33" "[缺核]")
+        elif (( OPT_MISSING_COUNT > 0 )); then
+            dep_env_label=$(color_inline "33" "缺选${OPT_MISSING_COUNT}")
+            dep_menu_badge=$(color_inline "33" "[缺选]")
         else
-            torrent_mode_label="跟随任务目录"
+            dep_env_label=$(color_inline "32" "已就绪")
+            dep_menu_badge=$(color_inline "32" "[就绪]")
+        fi
+
+        kind_label=$(format_source_kind)
+        if [ -n "$SRC_DIR" ]; then
+            target_display=$(truncate_path_head "$SRC_DIR" 40)
+        else
+            target_display="未设置"
+        fi
+
+        if [ "$TORRENT_DIR_MODE" = "fixed" ]; then
+            torrent_mode_label="种子固定目录"
+        else
+            torrent_mode_label="种子跟随目录"
         fi
         if [ -n "$TRACKER_URL" ]; then
-            if [ "${#TRACKER_URL}" -gt 44 ]; then
-                tracker_brief="${TRACKER_URL:0:41}..."
-            else
-                tracker_brief="$TRACKER_URL"
-            fi
+            tracker_state="已设"
         else
-            tracker_brief="未设置"
+            tracker_state="未设"
         fi
-        logo_brief=$(format_logo_status_brief)
+        if [ "$IS_PRIVATE" = "1" ]; then
+            pt_bt_label="PT"
+        else
+            pt_bt_label="BT"
+        fi
 
-        echo "====== Seeder Improved v$SCRIPT_VERSION [$mode_badge] ======"
-        echo "任务目录: ${SRC_DIR:-未设置} [$kind_label]"
-        if [ "$SRC_DIR" = "/" ]; then
-            color_echo "33" "⚠️ 当前目录为系统根目录 '/'，不可直接做种，请先按 [4] 选择任务目录"
-        fi
-        echo "种子输出: ${TORRENT_DIR:-未设置}（${torrent_mode_label}）"
-        echo "Tracker : $tracker_brief | Logo: $logo_brief"
-        echo "----------------------------------------"
-        echo "1. 基础设置（目录/种子/Logo/动图）"
-        echo "2. 生成种子文件"
-        echo "3. 快捷功能（缩略图/动图/上传/MediaInfo）"
-        echo "4. 切换任务目录 / 点选单个视频"
-        echo "5. 安装/卸载 seeder 命令（${install_badge}）"
-        echo "6. 检查更新"
-        echo "7. 显示版本信息"
-        echo "0. 退出"
         show_separator
-        if ! IFS= read -rp "请选择功能: " choice; then
+        printf '  Seeder Improved v%s  [%s]\n' "$SCRIPT_VERSION" "$mode_badge"
+        show_separator
+        printf '  目标: %s [%s]\n' "$target_display" "$kind_label"
+        if [ "$SRC_DIR" = "/" ]; then
+            color_echo "33" "  [!] 当前为系统根目录 '/'，不可做种，请先按 [1] 切换"
+        fi
+        printf '  配置: %s | Tracker: %s(%s)\n' "$torrent_mode_label" "$tracker_state" "$pt_bt_label"
+        printf '  环境: 依赖 [%s] | 命令 [%s]\n' "$dep_env_label" "$cmd_env_label"
+        printf '%s\n' "-- [ 核心创作与发种 ] ----------------------------------"
+        printf '%s\n' "   1. 切换目录 / 选视频      2. 生成种子文件"
+        printf '%s\n' "   3. 生成静态缩略图         4. 制作视频动图"
+        printf '%s\n' "   5. 获取 MediaInfo         6. 打包上传文件"
+        printf '%s\n' "-- [ 参数与样式配置 ] ----------------------------------"
+        printf '%s\n' "   7. 种子与输出参数         8. 拼图与 Logo 样式"
+        printf '%s\n' "   9. 动图默认参数          10. 查看 / 重置配置"
+        printf '%s\n' "-- [ 依赖与系统维护 ] ----------------------------------"
+        printf '  11. 一键安装依赖 %s   12. 安装/卸载命令 %s\n' "$dep_menu_badge" "$cmd_menu_badge"
+        printf '%s\n' "  13. 检查脚本更新          14. 版本与系统信息"
+        show_thin_separator
+        printf '%s\n' "   0. 退出"
+        show_separator
+        if ! IFS= read -rp "请选择功能 [0-14]: " choice; then
             printf '\n'
             exit 0
         fi
         case "$choice" in
-            1) settings_menu ;;
+            1) choose_dir ;;
             2) generate_torrent ;;
-            3) quick_functions ;;
-            4) choose_dir ;;
-            5) manage_command_install_menu ;;
-            6) check_update ;;
-            7) show_version_info ;;
+            3) generate_thumbnails ;;
+            4) generate_animated_media_menu ;;
+            5) get_largest_mediainfo ;;
+            6) upload_files ;;
+            7) set_torrent_info ;;
+            8) configure_header_logo_settings ;;
+            9) configure_gif_settings ;;
+            10) config_view_or_reset_menu ;;
+            11) manage_dependencies_menu ;;
+            12) manage_command_install_menu ;;
+            13) check_update ;;
+            14) show_version_info ;;
             0)
                 echo "感谢使用 Seeder Improved！"
                 exit 0
@@ -1651,19 +2135,21 @@ main_menu() {
     done
 }
 
-# 快捷功能菜单
+# 快捷功能菜单（向后兼容保留，方案 B 主菜单已全项直达）
 quick_functions() {
     local quick_choice=""
     while true; do
         clear_screen
-        echo "====== 快捷功能菜单 ======"
-        echo "1. 生成静态视频缩略图"
-        echo "2. 制作视频动图（单段精彩动图 / 4×4 动图拼图）"
-        echo "3. 上传文件"
-        echo "4. 获取体积最大视频的 mediainfo"
-        echo "0. 返回主菜单"
         show_separator
-        if ! IFS= read -rp "请选择快捷功能: " quick_choice; then
+        printf '  快捷功能菜单\n'
+        show_separator
+        echo "  1. 生成静态视频缩略图"
+        echo "  2. 制作视频动图（单段精彩动图 / 4x4 动图拼图）"
+        echo "  3. 上传文件"
+        echo "  4. 获取体积最大视频的 mediainfo"
+        echo "  0. 返回主菜单"
+        show_separator
+        if ! IFS= read -rp "请选择快捷功能 [0-4]: " quick_choice; then
             printf '\n'
             break
         fi
@@ -1681,23 +2167,25 @@ quick_functions() {
     done
 }
 
-# 设置子菜单
+# 设置子菜单（向后兼容保留，已清理废弃文案，方案 B 主菜单已直达各项）
 settings_menu() {
     local setting_choice=""
     while true; do
         clear_screen
-        echo "====== 设置菜单 ======"
-        echo "1. 选择任务目录/种子输出目录"
-        echo "2. 设置种子相关信息"
-        echo "3. 设置进度显示选项"
-        echo "4. 拼图样式与 Logo 设置（Logo/自定义文字/时间戳/画布宽）"
-        echo "5. 动图默认参数设置（格式/体积上限/网格/时长）"
-        echo "6. 安装/卸载 seeder 全局命令"
-        echo "7. 显示当前设置"
-        echo "8. 清除配置缓存"
-        echo "0. 返回主菜单"
         show_separator
-        if ! IFS= read -rp "请选择设置选项: " setting_choice; then
+        printf '  设置菜单\n'
+        show_separator
+        echo "  1. 选择任务目录 / 种子输出目录"
+        echo "  2. 种子与输出参数（Tracker / PT-BT / 进度）"
+        echo "  3. 设置进度显示选项"
+        echo "  4. 拼图与 Logo 样式（Logo / 时间戳 / 画布宽）"
+        echo "  5. 动图默认参数设置（格式 / 体积上限 / 网格 / 时长）"
+        echo "  6. 安装/卸载 seeder 全局命令"
+        echo "  7. 显示当前完整配置"
+        echo "  8. 重置配置并清除缓存"
+        echo "  0. 返回主菜单"
+        show_separator
+        if ! IFS= read -rp "请选择设置选项 [0-8]: " setting_choice; then
             printf '\n'
             break
         fi
@@ -1741,8 +2229,17 @@ INCLUDE_THUMBS="n"  # 默认不将缩略图加入种子
 COLOR_SUPPORT="0"
 OS="unknown"
 OS_LIKE=""
+OS_DISPLAY="Unknown"
+PKG_MANAGER="unknown"
 INTERACTIVE_MODE="0"
 MISSING_DEPENDENCIES="0"
+CORE_MISSING_COUNT="0"
+OPT_MISSING_COUNT="0"
+ENH_MISSING_COUNT="0"
+CORE_MISSING_LIST=()
+OPT_MISSING_LIST=()
+ENH_MISSING_LIST=()
+DEP_INSTALL_USER_CONFIRMED="0"
 NO_CACHE="0"
 SAVE_CONFIG="0"
 AUTO_YES="0"
@@ -1765,10 +2262,12 @@ SHOW_VERSION_ONLY="0"
 INSTALL_COMMAND_ONLY="0"
 UNINSTALL_COMMAND_ONLY="0"
 INSTALL_SCOPE="user"
+INSTALL_SCOPE_EXPLICIT="0"
 INSTALL_MODE="copy"
 INSTALL_DIR=""
 INSTALL_NAME="seeder"
 PURGE_DATA="0"
+LAST_INSTALLED_TARGET_PATH=""
 # Phase 2 (REQ-04) 持久化与会话配置项
 LOGO_PATH=""
 HEADER_CUSTOM_TEXT="" # 已弃用，仅保留兼容占位（不再写入缓存或渲染）
@@ -1846,7 +2345,7 @@ configure_header_logo_settings() {
         echo "1. 设置 Logo 路径（留空恢复默认内置 SVG，输入 builtin 强制内置，输入 none 永久关闭）"
         echo "2. 设置单格时间戳位置（bottom-center / bottom-right / off）"
         echo "3. 设置静态 4×4 拼图目标画布宽度（960-4096 偶数，默认 2048）"
-        echo "0. 返回设置菜单"
+        echo "0. 返回主菜单"
         show_separator
 
         if ! IFS= read -rp "请选择选项: " sub_choice; then
@@ -1968,7 +2467,7 @@ configure_gif_settings() {
         echo "3. 设置动图拼图默认网格（如 4x4 / 3x3 / 2x2）"
         echo "4. 设置动图拼图每格片段时长（0.5-5.0 秒）"
         echo "5. 恢复 OD-01 出厂默认参数"
-        echo "0. 返回设置菜单"
+        echo "0. 返回上级菜单"
         show_separator
 
         if ! IFS= read -rp "请选择选项: " sub_choice; then
@@ -2508,19 +3007,24 @@ choose_dir() {
     pause_and_continue
 }
 
-# 设置种子参数
+# 设置种子参数（整合 Tracker、分片、PT/BT 与进度显示开关）
 set_torrent_info() {
     local new_tracker="$TRACKER_URL"
     local new_piece_size="$PIECE_SIZE"
     local new_is_private="$IS_PRIVATE"
-    local input_tracker="" input_piece_size="" input_private=""
-    local lower_piece="" default_private="" parsed_private=""
+    local new_show_progress="$SHOW_PROGRESS"
+    local input_tracker="" input_piece_size="" input_private="" input_progress=""
+    local lower_piece="" default_private="" parsed_private="" default_progress="" parsed_progress=""
 
     clear_screen
-    echo "====== 设置种子参数 ======"
-    echo "当前Tracker: $([ -n "$TRACKER_URL" ] && printf '%s' "$TRACKER_URL" || printf '未设置')"
-    echo "当前分片大小: $([ -n "$PIECE_SIZE" ] && printf '%s' "$PIECE_SIZE" || printf '自动')"
-    echo "当前种子类型: $([ "$IS_PRIVATE" = "1" ] && printf '私人种子' || printf '公开种子')"
+    show_separator
+    printf '  种子与输出参数设置\n'
+    show_separator
+    echo "当前 Tracker  : $([ -n "$TRACKER_URL" ] && printf '%s' "$TRACKER_URL" || printf '未设置')"
+    echo "当前分片大小  : $([ -n "$PIECE_SIZE" ] && printf '%s' "$PIECE_SIZE" || printf '自动')"
+    echo "当前种子类型  : $([ "$IS_PRIVATE" = "1" ] && printf 'PT (私人种子)' || printf 'BT (公开种子)')"
+    echo "种子输出目录  : ${TORRENT_DIR:-未设置}（$([ "$TORRENT_DIR_MODE" = "fixed" ] && printf '固定目录' || printf '跟随任务目录')）"
+    echo "实时进度条    : $([ "$SHOW_PROGRESS" = "1" ] && printf '开启' || printf '关闭')"
     show_separator
 
     if ! IFS= read -rp "请输入Tracker地址（默认$([ -n "$TRACKER_URL" ] && printf '%s' "$TRACKER_URL" || printf '留空')）: " input_tracker; then
@@ -2545,12 +3049,12 @@ set_torrent_info() {
     fi
 
     default_private=$([ "$IS_PRIVATE" = "1" ] && printf 'y' || printf 'n')
-    if ! IFS= read -rp "是否为私人种子？(y/n，默认${default_private}): " input_private; then
+    if ! IFS= read -rp "种子类型是否为 PT (私人种子)？(y=PT / n=BT公开种子，默认${default_private}): " input_private; then
         printf '\n'
         return 1
     fi
     if ! parsed_private=$(parse_yes_no "$input_private" "$default_private"); then
-        color_echo "31" "错误: 无效输入 '$input_private'，请输入 y/yes 或 n/no（未修改现有设置）"
+        color_echo "31" "错误: 无效输入 '$input_private'，请输入 y/yes (PT) 或 n/no (BT)（未修改现有设置）"
         pause_and_continue
         return 1
     fi
@@ -2560,21 +3064,43 @@ set_torrent_info() {
         new_is_private="0"
     fi
 
+    default_progress=$([ "$SHOW_PROGRESS" = "1" ] && printf 'y' || printf 'n')
+    if ! IFS= read -rp "是否在制种与作图时显示实时进度条？(y/n，默认${default_progress}): " input_progress; then
+        printf '\n'
+        return 1
+    fi
+    if ! parsed_progress=$(parse_yes_no "$input_progress" "$default_progress"); then
+        color_echo "31" "错误: 无效输入 '$input_progress'，请输入 y/yes 或 n/no（未修改现有设置）"
+        pause_and_continue
+        return 1
+    fi
+    if [ "$parsed_progress" = "y" ]; then
+        new_show_progress="1"
+    else
+        new_show_progress="0"
+    fi
+
     TRACKER_URL="$new_tracker"
     PIECE_SIZE="$new_piece_size"
     IS_PRIVATE="$new_is_private"
+    SHOW_PROGRESS="$new_show_progress"
 
     if [ "$IS_PRIVATE" = "1" ]; then
-        color_echo "32" "✓ 设置为私人种子"
+        color_echo "32" "✓ 设置为 PT (私人种子)"
     else
-        color_echo "33" "✓ 设置为公开种子"
+        color_echo "33" "✓ 设置为 BT (公开种子)"
+    fi
+    if [ "$SHOW_PROGRESS" = "1" ]; then
+        color_echo "32" "✓ 实时进度条: 开启"
+    else
+        color_echo "33" "✓ 实时进度条: 关闭"
     fi
 
     build_mktorrent_args
     [ "$NO_CACHE" != "1" ] && save_config_cache
 
     echo ""
-    color_echo "32" "✓ 种子参数设置已更新"
+    color_echo "32" "✓ 种子与输出参数设置已更新"
     show_separator
     pause_and_continue
 }
@@ -2655,7 +3181,7 @@ show_current_settings() {
     echo "种子目录: $TORRENT_DIR"
     echo "Tracker: $([ -n "$TRACKER_URL" ] && printf '%s' "$TRACKER_URL" || printf '未设置')"
     echo "分片大小指数: $([ -n "$PIECE_SIZE" ] && printf '%s' "$PIECE_SIZE" || printf '自动（按目录大小计算）')"
-    echo "私人种子: $([ "$IS_PRIVATE" = "1" ] && printf '是' || printf '否')"
+    echo "种子类型: $([ "$IS_PRIVATE" = "1" ] && printf 'PT (私人种子)' || printf 'BT (公开种子)')"
     echo "进度显示: $([ "$SHOW_PROGRESS" = "1" ] && printf '开启' || printf '关闭')"
     echo "缩略图加入种子: $([ "$INCLUDE_THUMBS" = "y" ] && printf '是' || printf '否')"
     echo "拼图 Logo: $logo_detail"
@@ -2758,35 +3284,41 @@ get_largest_mediainfo() {
     fi
 }
 
-# 上传功能
+# 上传功能（循环菜单，0 返回主菜单）
 upload_files() {
     local upload_choice=""
-    clear_screen
-    echo "====== 上传功能 ======"
-    echo "1. 上传thumbs文件夹（自动压缩）"
-    echo "2. 上传种子文件"
-    echo "0. 返回主菜单"
-    show_separator
-    if ! IFS= read -rp "请选择上传选项: " upload_choice; then
-        printf '\n'
-        return 0
-    fi
+    while true; do
+        clear_screen
+        show_separator
+        printf '  打包上传文件\n'
+        show_separator
+        echo "  1. 上传 thumbs 文件夹（自动压缩）"
+        echo "  2. 上传种子文件"
+        echo "  0. 返回主菜单"
+        show_separator
+        if ! IFS= read -rp "请选择上传选项 [0-2]: " upload_choice; then
+            printf '\n'
+            return 0
+        fi
 
-    case "$upload_choice" in
-        1) upload_thumbs ;;
-        2) upload_torrent ;;
-        0) return 0 ;;
-        *)
-            echo "无效选择，请重新输入"
-            pause_and_continue
-            ;;
-    esac
+        case "$upload_choice" in
+            1) upload_thumbs ;;
+            2) upload_torrent ;;
+            0) return 0 ;;
+            *)
+                echo "无效选择，请重新输入"
+                pause_and_continue
+                ;;
+        esac
+    done
 }
 
 # 生成缩略图并合并
 generate_thumbnails() {
     clear_screen
-    echo "====== 生成视频缩略图 ======"
+    show_separator
+    printf '  生成静态视频缩略图\n'
+    show_separator
 
     # 先校验 ffmpeg 与 ffprobe，避免缺少依赖时破坏已有缩略图或创建空目录
     if ! command -v ffmpeg &>/dev/null || ! command -v ffprobe &>/dev/null; then
@@ -2816,7 +3348,7 @@ generate_thumbnails() {
     else
         display_target="$SRC_DIR"
     fi
-    echo "为 $display_target 生成缩略图..."
+    echo "目标路径: $display_target"
 
     # 先扫描视频，确认存在至少一个视频后再创建/清理 THUMBS_DIR
     echo "正在扫描视频文件..."
@@ -2850,35 +3382,57 @@ generate_thumbnails() {
     echo "找到 $total_videos 个视频文件"
     show_separator
 
-    # 确定生成模式：优先使用非交互 CLI_THUMB_MODE / AUTO_YES
+    # 确定生成模式：优先使用非交互 CLI_THUMB_MODE / AUTO_YES；交互模式下提供 0 取消且输错不静默跑模式 1
     local mode_choice="" lower_mode=""
     if [ -n "$CLI_THUMB_MODE" ]; then
-        mode_choice="$CLI_THUMB_MODE"
+        lower_mode=$(to_lower "$CLI_THUMB_MODE")
+        case "$lower_mode" in
+            1|combined) mode_choice="1" ;;
+            2|detailed) mode_choice="2" ;;
+            3|both|all) mode_choice="3" ;;
+            *)
+                color_echo "31" "错误: 无效的缩略图模式 '$CLI_THUMB_MODE'" >&2
+                return 1
+                ;;
+        esac
     elif [ "${AUTO_YES:-0}" = "1" ]; then
         mode_choice="1"
     else
-        echo "请选择缩略图生成模式："
-        echo "1. 生成合并缩略图（所有视频合并为一张）"
-        echo "2. 生成详细缩略图（每个视频单独生成16帧缩略图）"
-        echo "3. 两种模式都生成"
-        show_separator
-        if ! IFS= read -rp "请选择 (1/2/3): " mode_choice; then
-            printf '\n'
-            color_echo "33" "未读取到模式选择，默认生成合并缩略图"
-            mode_choice="1"
-        fi
+        while true; do
+            echo "请选择缩略图生成模式："
+            echo "  1. 生成合并缩略图（所有视频合并为一张）"
+            echo "  2. 生成详细缩略图（每个视频单独生成 4x4 缩略图）"
+            echo "  3. 两种模式都生成"
+            echo "  0. 取消并返回"
+            show_separator
+            if ! IFS= read -rp "请选择 [0-3]: " mode_choice; then
+                printf '\n'
+                return 0
+            fi
+            lower_mode=$(to_lower "$mode_choice")
+            case "$lower_mode" in
+                0|q|quit|cancel)
+                    return 0
+                    ;;
+                1|combined)
+                    mode_choice="1"
+                    break
+                    ;;
+                2|detailed)
+                    mode_choice="2"
+                    break
+                    ;;
+                3|both|all)
+                    mode_choice="3"
+                    break
+                    ;;
+                *)
+                    color_echo "33" "无效选择 '$mode_choice'，请输入 0-3"
+                    show_thin_separator
+                    ;;
+            esac
+        done
     fi
-
-    lower_mode=$(to_lower "$mode_choice")
-    case "$lower_mode" in
-        1|combined) mode_choice="1" ;;
-        2|detailed) mode_choice="2" ;;
-        3|both|all) mode_choice="3" ;;
-        *)
-            echo "无效选择，默认生成合并缩略图"
-            mode_choice="1"
-            ;;
-    esac
 
     # 遵循 analyze_source_path 的隔离缩略图/标记目录契约
     if [ -z "$THUMB_MARKER_DIR" ]; then
@@ -2923,57 +3477,89 @@ generate_thumbnails() {
             ;;
     esac
 
-    local generation_status=0
+    local fail_detail_file=""
+    fail_detail_file=$(mktemp) || return 1
+    register_temp_path "$fail_detail_file" || { rm -f -- "$fail_detail_file"; return 1; }
+
+    THUMB_BATCH_MANAGED="1"
+    THUMB_BATCH_FAIL_FILE="$fail_detail_file"
+    THUMB_STEP_OK=0
+    THUMB_STEP_FAIL=0
+    THUMB_STEP_SKIP=0
+
+    local ok_total=0 fail_total=0 skip_total=0 generation_status=0 summary_hint=""
+    progress_ui_init
+
     case "$mode_choice" in
         1)
-            echo "选择模式1：生成合并缩略图"
             generate_combined_thumbnails || generation_status=1
+            ok_total=$((ok_total + THUMB_STEP_OK))
+            fail_total=$((fail_total + THUMB_STEP_FAIL))
+            skip_total=$((skip_total + THUMB_STEP_SKIP))
             if ! has_pending_thumbnail_markers "$THUMB_MARKER_DIR/combined"; then
                 rm -rf -- "$THUMB_MARKER_DIR/combined"
             fi
+            [ -s "$THUMBS_DIR/combined_thumbnails.jpg" ] && summary_hint="输出文件: $THUMBS_DIR/combined_thumbnails.jpg"
             ;;
         2)
-            echo "选择模式2：生成详细缩略图"
             generate_detailed_thumbnails || generation_status=1
+            ok_total=$((ok_total + THUMB_STEP_OK))
+            fail_total=$((fail_total + THUMB_STEP_FAIL))
+            skip_total=$((skip_total + THUMB_STEP_SKIP))
             if ! has_pending_thumbnail_markers "$THUMB_MARKER_DIR/detailed"; then
                 rm -rf -- "$THUMB_MARKER_DIR/detailed"
             fi
+            [ "$ok_total" -gt 0 ] && summary_hint="输出目录: $THUMBS_DIR/detailed"
             ;;
         3)
-            echo "选择模式3：两种模式都生成"
             generate_combined_thumbnails || generation_status=1
+            ok_total=$((ok_total + THUMB_STEP_OK))
+            fail_total=$((fail_total + THUMB_STEP_FAIL))
+            skip_total=$((skip_total + THUMB_STEP_SKIP))
             if ! has_pending_thumbnail_markers "$THUMB_MARKER_DIR/combined"; then
                 rm -rf -- "$THUMB_MARKER_DIR/combined"
             fi
             generate_detailed_thumbnails || generation_status=1
+            ok_total=$((ok_total + THUMB_STEP_OK))
+            fail_total=$((fail_total + THUMB_STEP_FAIL))
+            skip_total=$((skip_total + THUMB_STEP_SKIP))
             if ! has_pending_thumbnail_markers "$THUMB_MARKER_DIR/detailed"; then
                 rm -rf -- "$THUMB_MARKER_DIR/detailed"
             fi
+            summary_hint="输出目录: $THUMBS_DIR"
             ;;
     esac
 
-    if has_pending_thumbnail_markers "$THUMB_MARKER_DIR"; then
-        color_echo "31" "✗ 部分缩略图生成失败，未删除的标识文件位于: $THUMB_MARKER_DIR"
-        show_separator
-        pause_and_continue
-        return 1
-    fi
+    THUMB_BATCH_MANAGED="0"
+    THUMB_BATCH_FAIL_FILE=""
 
-    # 确认无任何未完成标识文件后，递归清理空 .pending 目录树避免泄漏
-    if [ -n "$THUMB_MARKER_DIR" ] && [ "$THUMB_MARKER_DIR" = "${THUMBS_DIR%/}/.pending" ] && [ -d "$THUMB_MARKER_DIR" ]; then
+    if has_pending_thumbnail_markers "$THUMB_MARKER_DIR"; then
+        generation_status=1
+    elif [ -n "$THUMB_MARKER_DIR" ] && [ "$THUMB_MARKER_DIR" = "${THUMBS_DIR%/}/.pending" ] && [ -d "$THUMB_MARKER_DIR" ]; then
         rm -rf -- "$THUMB_MARKER_DIR"
     fi
 
-    if [ "$generation_status" -ne 0 ]; then
-        color_echo "31" "✗ 缩略图生成未成功完成"
-        show_separator
-        pause_and_continue
-        return "$generation_status"
+    if (( skip_total > 0 )); then
+        if [ -n "$summary_hint" ]; then
+            summary_hint="${summary_hint}（已跳过短于10秒视频 ${skip_total} 个）"
+        else
+            summary_hint="已跳过短于10秒视频 ${skip_total} 个"
+        fi
     fi
 
-    color_echo "32" "✓ 全部缩略图已成功生成"
-    show_separator
-    pause_and_continue
+    if (( generation_status != 0 )) && (( fail_total == 0 )); then
+        fail_total=1
+        if [ ! -s "$fail_detail_file" ]; then
+            progress_ui_record_failure "$fail_detail_file" "$SRC_DIR" "未生成有效缩略图（可能所有视频均短于10秒）"
+        fi
+    fi
+
+    progress_ui_summary "静态缩略图" "$ok_total" "$fail_total" "$fail_detail_file" "$summary_hint"
+    remove_temp_path "$fail_detail_file"
+
+    if (( generation_status != 0 )) || (( fail_total > 0 )); then
+        return 1
+    fi
     return 0
 }
 
@@ -2993,13 +3579,60 @@ check_color_support() {
     fi
 }
 
-# 检查系统类型（不污染全局命名空间，检查可读性并支持空 ID 回退）
-detect_os() {
-    local os_id="" os_like="" line key val
+# 探测当前系统可用包管理器（按 OS 族优先，macOS 仅识别 brew）
+detect_pkg_manager() {
+    local os_hint="${OS} ${OS_LIKE}"
+    PKG_MANAGER="unknown"
+
+    if [ "$OS" = "darwin" ]; then
+        if command -v brew &>/dev/null; then
+            PKG_MANAGER="brew"
+        fi
+        return 0
+    fi
+
+    case "$os_hint" in
+        *debian*|*ubuntu*)
+            if command -v apt-get &>/dev/null; then PKG_MANAGER="apt-get"; return 0; fi
+            ;;
+        *fedora*|*rhel*|*centos*|*rocky*|*alma*)
+            if command -v dnf &>/dev/null; then PKG_MANAGER="dnf"; return 0; fi
+            if command -v yum &>/dev/null; then PKG_MANAGER="yum"; return 0; fi
+            ;;
+        *arch*)
+            if command -v pacman &>/dev/null; then PKG_MANAGER="pacman"; return 0; fi
+            ;;
+        *alpine*)
+            if command -v apk &>/dev/null; then PKG_MANAGER="apk"; return 0; fi
+            ;;
+    esac
+
+    if command -v apt-get &>/dev/null; then
+        PKG_MANAGER="apt-get"
+    elif command -v dnf &>/dev/null; then
+        PKG_MANAGER="dnf"
+    elif command -v yum &>/dev/null; then
+        PKG_MANAGER="yum"
+    elif command -v pacman &>/dev/null; then
+        PKG_MANAGER="pacman"
+    elif command -v apk &>/dev/null; then
+        PKG_MANAGER="apk"
+    elif command -v brew &>/dev/null; then
+        PKG_MANAGER="brew"
+    fi
+    return 0
+}
+
+# 静默解析系统发行版与包管理器（支持传入自定义 os-release 文件路径供测试）
+detect_os_info() {
+    local os_release_file="${1:-/etc/os-release}"
+    local os_id="" os_like="" line="" key="" val="" uname_s="" os_hint=""
     OS="unknown"
     OS_LIKE=""
+    OS_DISPLAY="Unknown"
+    PKG_MANAGER="unknown"
 
-    if [ -r /etc/os-release ]; then
+    if [ -n "$os_release_file" ] && [ -r "$os_release_file" ]; then
         while IFS= read -r line || [ -n "$line" ]; do
             line="${line%$'\r'}"
             [[ "$line" == *=* ]] || continue
@@ -3013,122 +3646,734 @@ detect_os() {
                 ID) os_id="$val" ;;
                 ID_LIKE) os_like="$val" ;;
             esac
-        done < /etc/os-release
+        done < "$os_release_file"
     fi
 
     if [ -n "$os_id" ]; then
         OS=$(to_lower "$os_id")
     else
-        OS=$(uname -s 2>/dev/null || printf 'unknown')
+        uname_s=$(uname -s 2>/dev/null || printf 'unknown')
+        OS=$(to_lower "$uname_s")
     fi
     if [ -n "$os_like" ]; then
         OS_LIKE=$(to_lower "$os_like")
     fi
-    echo "系统检测: $OS"
+
+    os_hint="${OS} ${OS_LIKE}"
+    case "$OS" in
+        ubuntu|debian|linuxmint|pop|kali|raspbian|armbian|deepin)
+            OS_DISPLAY="Debian/Ubuntu"
+            ;;
+        fedora)
+            OS_DISPLAY="Fedora"
+            ;;
+        centos|rhel|rocky|almalinux|ol|amzn)
+            OS_DISPLAY="RHEL/Rocky/CentOS"
+            ;;
+        arch|manjaro|endeavouros|cachyos)
+            OS_DISPLAY="Arch Linux"
+            ;;
+        alpine)
+            OS_DISPLAY="Alpine Linux"
+            ;;
+        darwin)
+            OS_DISPLAY="macOS"
+            ;;
+        *)
+            case "$os_hint" in
+                *debian*|*ubuntu*) OS_DISPLAY="Debian/Ubuntu" ;;
+                *fedora*) OS_DISPLAY="Fedora" ;;
+                *rhel*|*centos*|*rocky*|*alma*) OS_DISPLAY="RHEL/Rocky/CentOS" ;;
+                *arch*) OS_DISPLAY="Arch Linux" ;;
+                *alpine*) OS_DISPLAY="Alpine Linux" ;;
+                *) OS_DISPLAY="$OS" ;;
+            esac
+            ;;
+    esac
+
+    detect_pkg_manager
+    return 0
 }
 
-# 分层检查依赖（核心必需计入 MISSING_DEPENDENCIES，常用可选不阻塞交互菜单，增强工具运行时静默探测）
-# 安装由用户显式执行，脚本不会在启动时调用 sudo。
-check_dependencies() {
-    echo "正在检查系统依赖..."
+# 检查系统类型（不污染全局命名空间，修复 Darwin 小写并附带包管理器识别）
+detect_os() {
+    detect_os_info "${1:-/etc/os-release}"
+    echo "系统检测: $OS (${OS_DISPLAY} | 包管理器: ${PKG_MANAGER})"
+}
 
-    local -a core_missing=()
-    local -a opt_missing=()
-    local pkg="" os_hint=""
+# 静默刷新三层依赖缺失计数与列表（100% 只读，供主菜单与依赖菜单实时复用）
+refresh_dependency_status() {
+    local pkg=""
+    CORE_MISSING_LIST=()
+    OPT_MISSING_LIST=()
+    ENH_MISSING_LIST=()
 
     for pkg in ffmpeg ffprobe mktorrent; do
+        if ! command -v "$pkg" &>/dev/null; then
+            CORE_MISSING_LIST+=("$pkg")
+        fi
+    done
+
+    for pkg in mediainfo curl 7z; do
+        if ! command -v "$pkg" &>/dev/null; then
+            OPT_MISSING_LIST+=("$pkg")
+        fi
+    done
+
+    for pkg in gifsicle fc-list; do
+        if ! command -v "$pkg" &>/dev/null; then
+            ENH_MISSING_LIST+=("$pkg")
+        fi
+    done
+
+    CORE_MISSING_COUNT="${#CORE_MISSING_LIST[@]}"
+    OPT_MISSING_COUNT="${#OPT_MISSING_LIST[@]}"
+    ENH_MISSING_COUNT="${#ENH_MISSING_LIST[@]}"
+    MISSING_DEPENDENCIES="$CORE_MISSING_COUNT"
+    return 0
+}
+
+# 格式化对应包管理器的手动安装参考命令
+format_manual_pkg_hint() {
+    local tier="$1"
+    local pm="${PKG_MANAGER:-unknown}"
+    local prefix="sudo "
+
+    if [ "$pm" = "brew" ] || is_root_user; then
+        prefix=""
+    fi
+
+    if [ "$tier" = "core" ]; then
+        case "$pm" in
+            apt-get) printf '%sapt-get install -y ffmpeg mktorrent\n' "$prefix" ;;
+            dnf) printf '%sdnf install -y ffmpeg mktorrent\n' "$prefix" ;;
+            yum) printf '%syum install -y ffmpeg mktorrent\n' "$prefix" ;;
+            pacman) printf '%spacman -S --needed ffmpeg mktorrent\n' "$prefix" ;;
+            apk) printf '%sapk add ffmpeg mktorrent\n' "$prefix" ;;
+            brew) printf 'brew install ffmpeg mktorrent\n' ;;
+            *) printf '请使用当前系统的包管理器按需安装: ffmpeg mktorrent\n' ;;
+        esac
+    else
+        case "$pm" in
+            apt-get) printf '%sapt-get install -y mediainfo p7zip-full curl gifsicle fontconfig\n' "$prefix" ;;
+            dnf) printf '%sdnf install -y mediainfo p7zip p7zip-plugins curl gifsicle fontconfig\n' "$prefix" ;;
+            yum) printf '%syum install -y mediainfo p7zip p7zip-plugins curl gifsicle fontconfig\n' "$prefix" ;;
+            pacman) printf '%spacman -S --needed mediainfo 7zip curl gifsicle fontconfig\n' "$prefix" ;;
+            apk) printf '%sapk add mediainfo 7zip curl gifsicle fontconfig\n' "$prefix" ;;
+            brew) printf 'brew install mediainfo p7zip gifsicle fontconfig\n' ;;
+            *) printf '如需使用可选/增强功能，请按需安装: mediainfo 7z curl gifsicle fontconfig\n' ;;
+        esac
+    fi
+}
+
+# 分层检查依赖（100% 只读：核心必需 + 常用可选 + 静默增强，绝不自动调用 sudo）
+check_dependencies() {
+    echo "正在检查系统依赖..."
+    refresh_dependency_status
+
+    local pkg=""
+    for pkg in ffmpeg ffprobe mktorrent; do
         if command -v "$pkg" &>/dev/null; then
-            color_echo "32" "✓ $pkg 已安装（核心必需）"
+            color_echo "32" "  [OK] $pkg 已安装（核心必需）"
         else
-            core_missing+=("$pkg")
-            color_echo "33" "⚠️ $pkg 未安装（核心必需）"
+            color_echo "33" "  [缺] $pkg 未安装（核心必需）"
         fi
     done
 
     for pkg in mediainfo curl 7z; do
         if command -v "$pkg" &>/dev/null; then
-            color_echo "32" "✓ $pkg 已安装（常用可选）"
+            color_echo "32" "  [OK] $pkg 已安装（常用可选）"
         else
-            opt_missing+=("$pkg")
-            color_echo "33" "ℹ️ $pkg 未安装（可选未安装，不影响主菜单进入，使用对应功能时提示）"
+            color_echo "33" "  [缺] $pkg 未安装（常用可选，不影响主菜单进入）"
         fi
     done
 
-    MISSING_DEPENDENCIES="${#core_missing[@]}"
+    for pkg in gifsicle fc-list; do
+        if command -v "$pkg" &>/dev/null; then
+            color_echo "32" "  [OK] $pkg 已安装（静默增强）"
+        else
+            color_echo "33" "  [缺] $pkg 未安装（静默增强，可选）"
+        fi
+    done
 
-    if [ "${#core_missing[@]}" -gt 0 ]; then
-        echo "缺少核心依赖: ${core_missing[*]}"
-        os_hint="${OS} ${OS_LIKE}"
-        case "$OS" in
-            ubuntu|debian)
-                echo "请按需安装: sudo apt install ffmpeg mktorrent"
-                ;;
-            fedora)
-                echo "请按需安装: sudo dnf install ffmpeg mktorrent"
-                ;;
-            centos|rhel|rocky|almalinux)
-                echo "请按需安装: sudo yum install ffmpeg mktorrent"
-                ;;
-            Darwin|darwin)
-                echo "请按需安装: brew install ffmpeg mktorrent"
-                ;;
-            *)
-                case "$os_hint" in
-                    *debian*|*ubuntu*)
-                        echo "请按需安装: sudo apt install ffmpeg mktorrent"
-                        ;;
-                    *fedora*)
-                        echo "请按需安装: sudo dnf install ffmpeg mktorrent"
-                        ;;
-                    *rhel*|*centos*)
-                        echo "请按需安装: sudo yum install ffmpeg mktorrent"
-                        ;;
-                    *)
-                        echo "请使用当前系统的包管理器按需安装以上核心依赖"
-                        ;;
-                esac
-                ;;
-        esac
+    if (( CORE_MISSING_COUNT > 0 )); then
+        echo "缺少核心依赖: ${CORE_MISSING_LIST[*]}"
+        echo "参考安装命令: $(format_manual_pkg_hint core)"
+        echo "提示: 可在主菜单 [11] 使用「一键安装依赖」自动按平台安装"
     fi
 
-    if [ "${#opt_missing[@]}" -gt 0 ]; then
-        echo "可选功能未安装: ${opt_missing[*]}"
-        os_hint="${OS} ${OS_LIKE}"
-        case "$OS" in
-            ubuntu|debian)
-                echo "按需可选安装: sudo apt install mediainfo p7zip-full curl"
-                ;;
-            fedora)
-                echo "按需可选安装: sudo dnf install mediainfo p7zip p7zip-plugins curl"
-                ;;
-            centos|rhel|rocky|almalinux)
-                echo "按需可选安装: sudo yum install mediainfo p7zip p7zip-plugins curl"
-                ;;
-            Darwin|darwin)
-                echo "按需可选安装: brew install mediainfo p7zip curl"
-                ;;
-            *)
-                case "$os_hint" in
-                    *debian*|*ubuntu*)
-                        echo "按需可选安装: sudo apt install mediainfo p7zip-full curl"
-                        ;;
-                    *fedora*)
-                        echo "按需可选安装: sudo dnf install mediainfo p7zip p7zip-plugins curl"
-                        ;;
-                    *rhel*|*centos*)
-                        echo "按需可选安装: sudo yum install mediainfo p7zip p7zip-plugins curl"
-                        ;;
-                    *)
-                        echo "如需使用 MediaInfo/打包上传/在线更新，请按需安装对应可选依赖"
-                        ;;
-                esac
-                ;;
-        esac
+    if (( OPT_MISSING_COUNT > 0 )); then
+        echo "可选依赖未安装: ${OPT_MISSING_LIST[*]}"
+        echo "参考安装命令: $(format_manual_pkg_hint optional)"
     fi
 
-    if [ "${#core_missing[@]}" -eq 0 ]; then
+    if (( ENH_MISSING_COUNT > 0 )); then
+        echo "静默增强未安装: ${ENH_MISSING_LIST[*]}"
+    fi
+
+    if (( CORE_MISSING_COUNT == 0 )); then
         color_echo "32" "✓ 核心系统依赖检查完成"
     fi
+}
+
+# ========================================
+# 跨平台一键安装依赖引擎（Bash 3.2+ 纯索引数组 + 严格提权门禁）
+# ========================================
+
+is_dep_unit_installed() {
+    case "$1" in
+        ffmpeg) command -v ffmpeg &>/dev/null && command -v ffprobe &>/dev/null ;;
+        mktorrent) command -v mktorrent &>/dev/null ;;
+        mediainfo) command -v mediainfo &>/dev/null ;;
+        curl) command -v curl &>/dev/null ;;
+        7z) command -v 7z &>/dev/null ;;
+        gifsicle) command -v gifsicle &>/dev/null ;;
+        fc-list) command -v fc-list &>/dev/null ;;
+        *) return 1 ;;
+    esac
+}
+
+# 将逻辑依赖单元映射为主包组与可选回退包组（全局变量 DEP_PRIMARY_PKGS / DEP_FALLBACK_PKGS）
+resolve_dep_unit_packages() {
+    local pm="$1"
+    local unit="$2"
+
+    DEP_PRIMARY_PKGS=""
+    DEP_FALLBACK_PKGS=""
+
+    case "$pm" in
+        apt-get)
+            case "$unit" in
+                ffmpeg) DEP_PRIMARY_PKGS="ffmpeg" ;;
+                mktorrent) DEP_PRIMARY_PKGS="mktorrent" ;;
+                mediainfo) DEP_PRIMARY_PKGS="mediainfo" ;;
+                curl) DEP_PRIMARY_PKGS="curl" ;;
+                7z)
+                    if command -v apt-cache &>/dev/null && apt-cache show p7zip-full >/dev/null 2>&1; then
+                        DEP_PRIMARY_PKGS="p7zip-full"
+                        DEP_FALLBACK_PKGS="7zip"
+                    elif command -v apt-cache &>/dev/null && apt-cache show 7zip >/dev/null 2>&1; then
+                        DEP_PRIMARY_PKGS="7zip"
+                        DEP_FALLBACK_PKGS="p7zip-full"
+                    else
+                        DEP_PRIMARY_PKGS="p7zip-full"
+                        DEP_FALLBACK_PKGS="7zip"
+                    fi
+                    ;;
+                gifsicle) DEP_PRIMARY_PKGS="gifsicle" ;;
+                fc-list) DEP_PRIMARY_PKGS="fontconfig" ;;
+            esac
+            ;;
+        dnf|yum)
+            case "$unit" in
+                ffmpeg) DEP_PRIMARY_PKGS="ffmpeg" ;;
+                mktorrent) DEP_PRIMARY_PKGS="mktorrent" ;;
+                mediainfo) DEP_PRIMARY_PKGS="mediainfo" ;;
+                curl) DEP_PRIMARY_PKGS="curl" ;;
+                7z)
+                    DEP_PRIMARY_PKGS="p7zip p7zip-plugins"
+                    DEP_FALLBACK_PKGS="7zip"
+                    ;;
+                gifsicle) DEP_PRIMARY_PKGS="gifsicle" ;;
+                fc-list) DEP_PRIMARY_PKGS="fontconfig" ;;
+            esac
+            ;;
+        pacman)
+            case "$unit" in
+                ffmpeg) DEP_PRIMARY_PKGS="ffmpeg" ;;
+                mktorrent) DEP_PRIMARY_PKGS="mktorrent" ;;
+                mediainfo) DEP_PRIMARY_PKGS="mediainfo" ;;
+                curl) DEP_PRIMARY_PKGS="curl" ;;
+                7z) DEP_PRIMARY_PKGS="7zip" ;;
+                gifsicle) DEP_PRIMARY_PKGS="gifsicle" ;;
+                fc-list) DEP_PRIMARY_PKGS="fontconfig" ;;
+            esac
+            ;;
+        apk)
+            case "$unit" in
+                ffmpeg) DEP_PRIMARY_PKGS="ffmpeg" ;;
+                mktorrent) DEP_PRIMARY_PKGS="mktorrent" ;;
+                mediainfo) DEP_PRIMARY_PKGS="mediainfo" ;;
+                curl) DEP_PRIMARY_PKGS="curl" ;;
+                7z)
+                    DEP_PRIMARY_PKGS="7zip"
+                    DEP_FALLBACK_PKGS="p7zip"
+                    ;;
+                gifsicle) DEP_PRIMARY_PKGS="gifsicle" ;;
+                fc-list) DEP_PRIMARY_PKGS="fontconfig" ;;
+            esac
+            ;;
+        brew)
+            case "$unit" in
+                ffmpeg) DEP_PRIMARY_PKGS="ffmpeg" ;;
+                mktorrent) DEP_PRIMARY_PKGS="mktorrent" ;;
+                mediainfo) DEP_PRIMARY_PKGS="mediainfo" ;;
+                curl) DEP_PRIMARY_PKGS="curl" ;;
+                7z) DEP_PRIMARY_PKGS="p7zip" ;;
+                gifsicle) DEP_PRIMARY_PKGS="gifsicle" ;;
+                fc-list) DEP_PRIMARY_PKGS="fontconfig" ;;
+            esac
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+    [ -n "$DEP_PRIMARY_PKGS" ]
+}
+
+# 检测 Arch pacman sync 数据库是否为空（仅空库时执行 -Sy，避免部分升级风险）
+pacman_needs_sync() {
+    local sync_dir="${SEEDER_PACMAN_SYNC_DIR:-/var/lib/pacman/sync}"
+    local f=""
+    if [ ! -d "$sync_dir" ]; then
+        return 0
+    fi
+    for f in "$sync_dir"/*.db; do
+        if [ -e "$f" ]; then
+            return 1
+        fi
+    done
+    return 0
+}
+
+# 唯一受提权门禁保护的包管理器调用封装（严禁 macOS 使用 sudo，非 root Linux 必须显式确认）
+run_pkg_manager_cmd() {
+    [ $# -gt 0 ] || return 1
+
+    if [ "$PKG_MANAGER" = "brew" ] || [ "$OS" = "darwin" ]; then
+        if is_root_user; then
+            color_echo "31" "✗ macOS 下禁止以 root 身份运行 brew，请切换普通用户后再执行依赖安装" >&2
+            return 1
+        fi
+        "$@"
+        return $?
+    fi
+
+    if is_root_user; then
+        if [ "$1" = "apt-get" ]; then
+            env DEBIAN_FRONTEND=noninteractive "$@"
+        else
+            "$@"
+        fi
+        return $?
+    fi
+
+    if [ "${DEP_INSTALL_USER_CONFIRMED:-0}" != "1" ]; then
+        color_echo "31" "✗ 安全门禁拦截: 未经用户显式确认禁止提权执行: $*" >&2
+        return 1
+    fi
+    if ! command -v sudo &>/dev/null; then
+        color_echo "31" "✗ 未找到 sudo 命令，请切换到 root 手动执行安装" >&2
+        return 1
+    fi
+
+    if [ "$1" = "apt-get" ]; then
+        command sudo env DEBIAN_FRONTEND=noninteractive "$@"
+    else
+        command sudo "$@"
+    fi
+    return $?
+}
+
+# 按包管理器拼装安装命令（纯索引数组，无 eval）
+install_dep_pkg_group() {
+    local pm="$1"
+    local pkg_str="$2"
+    local -a pkgs=()
+
+    [ -n "$pkg_str" ] || return 1
+    IFS=' ' read -r -a pkgs <<< "$pkg_str"
+    [ "${#pkgs[@]}" -gt 0 ] || return 1
+
+    case "$pm" in
+        apt-get) run_pkg_manager_cmd apt-get install -y "${pkgs[@]}" ;;
+        dnf)     run_pkg_manager_cmd dnf install -y "${pkgs[@]}" ;;
+        yum)     run_pkg_manager_cmd yum install -y "${pkgs[@]}" ;;
+        pacman)  run_pkg_manager_cmd pacman -S --noconfirm --needed "${pkgs[@]}" ;;
+        apk)     run_pkg_manager_cmd apk add "${pkgs[@]}" ;;
+        brew)    run_pkg_manager_cmd brew install "${pkgs[@]}" ;;
+        *)       return 1 ;;
+    esac
+}
+
+# 格式化包管理器安装预览命令文本（用于确认前完整展示）
+format_pkg_install_preview() {
+    local pm="$1"
+    local pkg_str="$2"
+    local use_sudo="$3"
+    local prefix=""
+
+    if [ "$use_sudo" = "1" ]; then
+        if [ "$pm" = "apt-get" ]; then
+            prefix="sudo env DEBIAN_FRONTEND=noninteractive "
+        else
+            prefix="sudo "
+        fi
+    elif [ "$pm" = "apt-get" ]; then
+        prefix="env DEBIAN_FRONTEND=noninteractive "
+    fi
+
+    case "$pm" in
+        apt-get) printf '%sapt-get install -y %s\n' "$prefix" "$pkg_str" ;;
+        dnf)     printf '%sdnf install -y %s\n' "$prefix" "$pkg_str" ;;
+        yum)     printf '%syum install -y %s\n' "$prefix" "$pkg_str" ;;
+        pacman)  printf '%spacman -S --noconfirm --needed %s\n' "$prefix" "$pkg_str" ;;
+        apk)     printf '%sapk add %s\n' "$prefix" "$pkg_str" ;;
+        brew)    printf 'brew install %s\n' "$pkg_str" ;;
+        *)       printf '%s\n' "$pkg_str" ;;
+    esac
+}
+
+# 执行单个依赖阶段安装（批装 + 失败逐单元/候选包回退，单包不可用绝不拖垮同阶段其他包）
+install_dep_stage() {
+    local stage_label="$1"
+    shift
+    local -a stage_units=("$@")
+    local -a missing_units=()
+    local -a batch_pkgs=()
+    local -a still_missing=()
+    local unit="" w="" batch_rc=0
+
+    for unit in "${stage_units[@]}"; do
+        if ! is_dep_unit_installed "$unit"; then
+            missing_units+=("$unit")
+        fi
+    done
+    [ "${#missing_units[@]}" -gt 0 ] || return 0
+
+    for unit in "${missing_units[@]}"; do
+        resolve_dep_unit_packages "$PKG_MANAGER" "$unit" || continue
+        for w in $DEP_PRIMARY_PKGS; do
+            batch_pkgs+=("$w")
+        done
+    done
+    [ "${#batch_pkgs[@]}" -gt 0 ] || return 0
+
+    echo "正在安装${stage_label} (${missing_units[*]})..."
+    batch_rc=0
+    install_dep_pkg_group "$PKG_MANAGER" "${batch_pkgs[*]}" || batch_rc=$?
+    hash -r 2>/dev/null || true
+
+    for unit in "${missing_units[@]}"; do
+        if ! is_dep_unit_installed "$unit"; then
+            still_missing+=("$unit")
+        fi
+    done
+
+    if [ "$batch_rc" -ne 0 ] || [ "${#still_missing[@]}" -gt 0 ]; then
+        if [ "${#still_missing[@]}" -gt 0 ]; then
+            color_echo "33" "部分${stage_label}未在批量安装中就绪，启动逐单元与候选包回退..."
+        fi
+        for unit in "${still_missing[@]}"; do
+            resolve_dep_unit_packages "$PKG_MANAGER" "$unit" || continue
+            if [ "${#missing_units[@]}" -gt 1 ]; then
+                echo "  -> 单独尝试安装 ${unit} (${DEP_PRIMARY_PKGS})..."
+                install_dep_pkg_group "$PKG_MANAGER" "$DEP_PRIMARY_PKGS" || true
+                hash -r 2>/dev/null || true
+            fi
+            if ! is_dep_unit_installed "$unit" && [ -n "$DEP_FALLBACK_PKGS" ]; then
+                echo "  -> 尝试候选包安装 ${unit} (${DEP_FALLBACK_PKGS})..."
+                install_dep_pkg_group "$PKG_MANAGER" "$DEP_FALLBACK_PKGS" || true
+                hash -r 2>/dev/null || true
+            fi
+        done
+    fi
+    return 0
+}
+
+# 按层级一键安装依赖：tier = core（只安装必要依赖）| all（安装全部依赖）
+install_dependencies_by_tier() {
+    local tier="${1:-core}"
+    local -a target_units=()
+    local -a already_units=()
+    local -a core_need=()
+    local -a opt_need=()
+    local -a enh_need=()
+    local -a preview_cmds=()
+    local -a newly_ok=()
+    local -a failed_units=()
+    local unit="" w="" pkgs_line="" use_sudo="0"
+    local confirm_in="" parsed_confirm="" idx_cmd=""
+
+    DEP_INSTALL_USER_CONFIRMED="0"
+
+    if [ "$OS" = "unknown" ] || [ "$PKG_MANAGER" = "unknown" ]; then
+        detect_os_info
+    fi
+
+    if [ "$tier" = "all" ]; then
+        target_units=(ffmpeg mktorrent mediainfo curl 7z gifsicle fc-list)
+    else
+        target_units=(ffmpeg mktorrent)
+    fi
+
+    for unit in "${target_units[@]}"; do
+        if is_dep_unit_installed "$unit"; then
+            already_units+=("$unit")
+        else
+            case "$unit" in
+                ffmpeg|mktorrent) core_need+=("$unit") ;;
+                mediainfo|curl|7z) opt_need+=("$unit") ;;
+                gifsicle|fc-list) enh_need+=("$unit") ;;
+            esac
+        fi
+    done
+
+    if [ "${#core_need[@]}" -eq 0 ] && [ "${#opt_need[@]}" -eq 0 ] && [ "${#enh_need[@]}" -eq 0 ]; then
+        color_echo "32" "✓ 所选依赖已全部安装就绪，无需重复安装"
+        refresh_dependency_status
+        return 0
+    fi
+
+    if [ "$OS" = "darwin" ] && [ "$PKG_MANAGER" != "brew" ]; then
+        color_echo "31" "✗ 未检测到 Homebrew (brew)，无法自动安装依赖" >&2
+        echo "请先按官方文档安装 Homebrew（https://brew.sh），安装后再重试:" >&2
+        echo '  /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"' >&2
+        return 1
+    fi
+
+    if [ "$PKG_MANAGER" = "unknown" ]; then
+        color_echo "31" "✗ 未识别到受支持的系统包管理器（当前系统: $OS）" >&2
+        echo "请手动安装以下缺失依赖: ${core_need[*]} ${opt_need[*]} ${enh_need[*]}" >&2
+        return 1
+    fi
+
+    if [ "$PKG_MANAGER" = "brew" ] || [ "$OS" = "darwin" ]; then
+        if is_root_user; then
+            color_echo "31" "✗ macOS 下禁止以 root 身份运行 brew，请退出 root 切换普通用户后再安装" >&2
+            return 1
+        fi
+        use_sudo="0"
+    elif is_root_user; then
+        use_sudo="0"
+    else
+        use_sudo="1"
+    fi
+
+    # 拼装完整预览命令
+    case "$PKG_MANAGER" in
+        apt-get)
+            idx_cmd=$([ "$use_sudo" = "1" ] && printf 'sudo env DEBIAN_FRONTEND=noninteractive apt-get update' || printf 'env DEBIAN_FRONTEND=noninteractive apt-get update')
+            preview_cmds+=("$idx_cmd")
+            ;;
+        apk)
+            idx_cmd=$([ "$use_sudo" = "1" ] && printf 'sudo apk update' || printf 'apk update')
+            preview_cmds+=("$idx_cmd")
+            ;;
+        pacman)
+            if pacman_needs_sync; then
+                idx_cmd=$([ "$use_sudo" = "1" ] && printf 'sudo pacman -Sy --noconfirm' || printf 'pacman -Sy --noconfirm')
+                preview_cmds+=("$idx_cmd")
+            fi
+            ;;
+    esac
+
+    if [ "${#core_need[@]}" -gt 0 ]; then
+        pkgs_line=""
+        for unit in "${core_need[@]}"; do
+            resolve_dep_unit_packages "$PKG_MANAGER" "$unit" || continue
+            for w in $DEP_PRIMARY_PKGS; do
+                pkgs_line="${pkgs_line:+${pkgs_line} }${w}"
+            done
+        done
+        [ -n "$pkgs_line" ] && preview_cmds+=("$(format_pkg_install_preview "$PKG_MANAGER" "$pkgs_line" "$use_sudo")")
+    fi
+    if [ "${#opt_need[@]}" -gt 0 ]; then
+        pkgs_line=""
+        for unit in "${opt_need[@]}"; do
+            resolve_dep_unit_packages "$PKG_MANAGER" "$unit" || continue
+            for w in $DEP_PRIMARY_PKGS; do
+                pkgs_line="${pkgs_line:+${pkgs_line} }${w}"
+            done
+        done
+        [ -n "$pkgs_line" ] && preview_cmds+=("$(format_pkg_install_preview "$PKG_MANAGER" "$pkgs_line" "$use_sudo")")
+    fi
+    if [ "${#enh_need[@]}" -gt 0 ]; then
+        pkgs_line=""
+        for unit in "${enh_need[@]}"; do
+            resolve_dep_unit_packages "$PKG_MANAGER" "$unit" || continue
+            for w in $DEP_PRIMARY_PKGS; do
+                pkgs_line="${pkgs_line:+${pkgs_line} }${w}"
+            done
+        done
+        [ -n "$pkgs_line" ] && preview_cmds+=("$(format_pkg_install_preview "$PKG_MANAGER" "$pkgs_line" "$use_sudo")")
+    fi
+
+    if [ "$use_sudo" = "1" ] && ! command -v sudo &>/dev/null; then
+        color_echo "31" "✗ 当前非 root 且系统未安装 sudo，请切换 root 后手动执行:" >&2
+        for idx_cmd in "${preview_cmds[@]}"; do
+            printf '  %s\n' "${idx_cmd#sudo }" >&2
+        done
+        return 1
+    fi
+
+    show_thin_separator
+    echo "系统环境: ${OS_DISPLAY} (${OS}) | 包管理器: ${PKG_MANAGER}"
+    [ "${#already_units[@]}" -gt 0 ] && echo "已安装跳过: ${already_units[*]}"
+    echo "即将执行以下命令:"
+    for idx_cmd in "${preview_cmds[@]}"; do
+        printf '  %s\n' "$idx_cmd"
+    done
+    show_thin_separator
+
+    if [ "$use_sudo" = "1" ]; then
+        if ! IFS= read -rp "以上操作需要 sudo 提权执行，确认继续？(y/n，默认n): " confirm_in; then
+            printf '\n'
+            echo "已取消安装依赖"
+            return 1
+        fi
+    else
+        if ! IFS= read -rp "确认执行以上命令安装依赖？(y/n，默认n): " confirm_in; then
+            printf '\n'
+            echo "已取消安装依赖"
+            return 1
+        fi
+    fi
+
+    if ! parsed_confirm=$(parse_yes_no "$confirm_in" "n") || [ "$parsed_confirm" != "y" ]; then
+        echo "已取消安装依赖"
+        return 1
+    fi
+
+    if [ "$use_sudo" = "1" ]; then
+        DEP_INSTALL_USER_CONFIRMED="1"
+    fi
+
+    # 1. 按需刷新软件源索引
+    case "$PKG_MANAGER" in
+        apt-get)
+            echo "正在刷新 apt 软件源索引..."
+            run_pkg_manager_cmd apt-get update || color_echo "33" "提示: apt-get update 返回非零，将继续尝试安装"
+            ;;
+        apk)
+            echo "正在刷新 apk 软件源索引..."
+            run_pkg_manager_cmd apk update || color_echo "33" "提示: apk update 返回非零，将继续尝试安装"
+            ;;
+        pacman)
+            if pacman_needs_sync; then
+                echo "检测到 pacman 本地同步库为空，正在初始化同步索引..."
+                run_pkg_manager_cmd pacman -Sy --noconfirm || color_echo "33" "提示: pacman -Sy 返回非零，将继续尝试安装"
+            fi
+            ;;
+    esac
+
+    # 2. 分阶段执行安装（必要 -> 常用可选 -> 静默增强）
+    if [ "${#core_need[@]}" -gt 0 ]; then
+        install_dep_stage "必要依赖" "${core_need[@]}"
+    fi
+    if [ "${#opt_need[@]}" -gt 0 ]; then
+        install_dep_stage "常用可选依赖" "${opt_need[@]}"
+    fi
+    if [ "${#enh_need[@]}" -gt 0 ]; then
+        install_dep_stage "静默增强依赖" "${enh_need[@]}"
+    fi
+
+    DEP_INSTALL_USER_CONFIRMED="0"
+    hash -r 2>/dev/null || true
+
+    # 3. 汇总结果并自动刷新 check_dependencies
+    for unit in "${core_need[@]}" "${opt_need[@]}" "${enh_need[@]}"; do
+        if is_dep_unit_installed "$unit"; then
+            newly_ok+=("$unit")
+        else
+            failed_units+=("$unit")
+        fi
+    done
+
+    show_thin_separator
+    echo "依赖安装结果汇总:"
+    [ "${#newly_ok[@]}" -gt 0 ] && color_echo "32" "  [成功安装] ${newly_ok[*]}"
+    [ "${#already_units[@]}" -gt 0 ] && echo "  [本就已装] ${already_units[*]}"
+    if [ "${#failed_units[@]}" -gt 0 ]; then
+        color_echo "31" "  [安装失败] ${failed_units[*]}"
+        case "$OS" in
+            fedora)
+                color_echo "33" "  提示: Fedora 官方源默认不含完整 ffmpeg，可按需启用 RPM Fusion (free) 后重试"
+                ;;
+            centos|rhel|rocky|almalinux|ol)
+                color_echo "33" "  提示: RHEL/Rocky/Alma/CentOS 多数多媒体包位于 EPEL + RPM Fusion 源，请按需启用后重试"
+                ;;
+            alpine)
+                color_echo "33" "  提示: Alpine 多数包位于 community 源，请检查 /etc/apk/repositories 是否启用 community"
+                ;;
+            *)
+                echo "  可检查软件源或手动安装失败项: $(format_manual_pkg_hint "$tier")"
+                ;;
+        esac
+    fi
+    show_thin_separator
+    check_dependencies
+
+    [ "${#failed_units[@]}" -eq 0 ]
+}
+
+# 格式化依赖单项状态徽标（[OK] 绿 / [缺] 黄）
+format_dep_cmd_tag() {
+    local cmd_name="$1"
+    if command -v "$cmd_name" &>/dev/null; then
+        printf '%s%s' "$cmd_name" "$(color_inline "32" "[OK]")"
+    else
+        printf '%s%s' "$cmd_name" "$(color_inline "33" "[缺]")"
+    fi
+}
+
+# 交互式「一键安装依赖」二级菜单（主菜单 [11]，严格 56 列）
+manage_dependencies_menu() {
+    local dep_choice=""
+    while true; do
+        clear_screen
+        if [ "$OS" = "unknown" ] || [ "$PKG_MANAGER" = "unknown" ]; then
+            detect_os_info
+        fi
+        refresh_dependency_status
+
+        show_separator
+        printf '  一键安装依赖  [系统: %s | 包管: %s]\n' "$OS_DISPLAY" "$PKG_MANAGER"
+        show_separator
+        printf '  核心必需: %s  %s  %s\n' \
+            "$(format_dep_cmd_tag ffmpeg)" \
+            "$(format_dep_cmd_tag ffprobe)" \
+            "$(format_dep_cmd_tag mktorrent)"
+        printf '  常用可选: %s  %s  %s\n' \
+            "$(format_dep_cmd_tag mediainfo)" \
+            "$(format_dep_cmd_tag curl)" \
+            "$(format_dep_cmd_tag 7z)"
+        printf '  静默增强: %s  %s\n' \
+            "$(format_dep_cmd_tag gifsicle)" \
+            "$(format_dep_cmd_tag fc-list)"
+        show_thin_separator
+        echo "  1. 只安装必要依赖  (ffmpeg, mktorrent)"
+        echo "  2. 安装全部依赖    (必要 + mediainfo/curl/7z + 增强)"
+        echo "  3. 重新检测依赖状态"
+        echo "  0. 返回主菜单"
+        show_separator
+
+        if ! IFS= read -rp "请选择操作 [0-3]: " dep_choice; then
+            printf '\n'
+            break
+        fi
+        case "$dep_choice" in
+            1)
+                install_dependencies_by_tier "core" || true
+                pause_and_continue
+                ;;
+            2)
+                install_dependencies_by_tier "all" || true
+                pause_and_continue
+                ;;
+            3)
+                hash -r 2>/dev/null || true
+                detect_os_info
+                check_dependencies
+                pause_and_continue
+                ;;
+            0) break ;;
+            *)
+                echo "无效选择，请重新输入"
+                pause_and_continue
+                ;;
+        esac
+    done
 }
 
 # 将已完成的临时种子原子发布到最终路径（同文件系统直接 mv -f，跨文件系统经目标目录隐藏临时文件原子提交）
@@ -3181,7 +4426,7 @@ generate_torrent() {
 
     if [ -z "$TRACKER_URL" ]; then
         color_echo "31" "错误: 请先设置Tracker地址" >&2
-        echo "请在基础设置中配置Tracker地址"
+        echo "请在主菜单 [7] 种子与输出参数 中配置 Tracker 地址"
         show_separator
         pause_and_continue
         return 1
@@ -3217,18 +4462,8 @@ generate_torrent() {
 
     # 检查mktorrent是否安装
     if ! command -v mktorrent &>/dev/null; then
-        color_echo "31" "错误: mktorrent未安装，请先安装" >&2
-        case "$OS" in
-            ubuntu|debian)
-                echo "安装命令: sudo apt install mktorrent"
-                ;;
-            fedora)
-                echo "安装命令: sudo dnf install mktorrent"
-                ;;
-            centos|rhel|rocky|almalinux)
-                echo "安装命令: sudo yum install mktorrent"
-                ;;
-        esac
+        color_echo "31" "错误: mktorrent未安装，请先安装（或在主菜单 [11] 一键安装依赖）" >&2
+        echo "参考安装命令: $(format_manual_pkg_hint core)" >&2
         show_separator
         pause_and_continue
         return 1
@@ -3282,11 +4517,10 @@ generate_torrent() {
     fi
     local torrent_file="${TORRENT_DIR%/}/${dir_name}.torrent"
 
-    echo "开始生成种子文件..."
-    echo "源目录: $SRC_DIR"
+    echo "源路径  : $SRC_DIR"
     echo "种子文件: $torrent_file"
-    echo "Tracker: $TRACKER_URL"
-    echo "私人种子: $([ "$IS_PRIVATE" = "1" ] && printf '是' || printf '否')"
+    echo "Tracker : $TRACKER_URL"
+    echo "种子类型: $([ "$IS_PRIVATE" = "1" ] && printf 'PT (私人种子)' || printf 'BT (公开种子)')"
 
     local include_thumbs="$INCLUDE_THUMBS"
     local torrent_source="$SRC_DIR"
@@ -3560,24 +4794,44 @@ generate_torrent() {
     }
     temp_torrent="$temp_out_dir/output.torrent"
     err_log="$temp_out_dir/mktorrent.err"
+    local prog_log="$temp_out_dir/mktorrent.prog"
+    local fail_detail_file="$temp_out_dir/torrent.fail"
+    : > "$prog_log"
+    : > "$err_log"
+    : > "$fail_detail_file"
 
-    local mktorrent_status=0
-    if [ "$SHOW_PROGRESS" = "1" ]; then
-        echo "使用进度显示模式生成种子文件..."
-        mktorrent "${MKTORRENT_ARGS[@]}" -o "$temp_torrent" -- "$torrent_source"
-        mktorrent_status=$?
-    else
-        echo "正在生成种子文件，请稍候..."
-        mktorrent "${MKTORRENT_ARGS[@]}" -o "$temp_torrent" -- "$torrent_source" >/dev/null 2>"$err_log"
-        mktorrent_status=$?
+    local mktorrent_status=0 mk_pid="" parsed_pct="" last_pct=-1
+    progress_ui_init
+    progress_ui_render "$SRC_DIR" "正在制种" 1 1 0
+
+    mktorrent "${MKTORRENT_ARGS[@]}" -o "$temp_torrent" -- "$torrent_source" >"$prog_log" 2>"$err_log" &
+    mk_pid=$!
+    ACTIVE_BG_PID="$mk_pid"
+
+    while kill -0 "$mk_pid" 2>/dev/null; do
+        if parsed_pct=$(parse_mktorrent_progress_pct "$prog_log" "$err_log" 2>/dev/null); then
+            if [ "$parsed_pct" != "$last_pct" ]; then
+                progress_ui_render "$SRC_DIR" "正在制种" 1 1 "$parsed_pct"
+                last_pct="$parsed_pct"
+            fi
+        fi
+        sleep 0.1 2>/dev/null || sleep 1
+    done
+    wait "$mk_pid"
+    mktorrent_status=$?
+    ACTIVE_BG_PID=""
+
+    if parsed_pct=$(parse_mktorrent_progress_pct "$prog_log" "$err_log" 2>/dev/null); then
+        if [ "$parsed_pct" != "$last_pct" ]; then
+            progress_ui_render "$SRC_DIR" "正在制种" 1 1 "$parsed_pct"
+        fi
     fi
 
     # 第 3 层：mktorrent 完全退出后原子发布到最终 .torrent 路径（支持同盘与跨盘）
     if [ "$mktorrent_status" -eq 0 ] && [ -s "$temp_torrent" ] && publish_torrent_atomically "$temp_torrent" "$torrent_file"; then
+        progress_ui_render "$SRC_DIR" "正在制种" 1 1 100
         remove_temp_path "$temp_out_dir"
         [ -n "$torrent_stage_dir" ] && remove_temp_path "$torrent_stage_dir"
-
-        color_echo "32" "✓ 种子文件生成成功: $torrent_file"
 
         # 显示种子文件信息
         local torrent_size
@@ -3593,24 +4847,26 @@ generate_torrent() {
             torrent_size_str="${formatted_size}KB"
         fi
 
-        echo "种子文件大小: $torrent_size_str"
-        show_separator
-        pause_and_continue
+        progress_ui_summary "制种" 1 0 "" "种子文件: ${torrent_file} (${torrent_size_str})"
         return 0
     else
-        color_echo "31" "✗ 种子文件生成失败" >&2
-        if [ "$SHOW_PROGRESS" != "1" ] && [ -s "$err_log" ]; then
-            cat -- "$err_log" >&2
+        local fail_reason=""
+        if [ -s "$err_log" ]; then
+            fail_reason=$(LC_ALL=C tr '\r' '\n' < "$err_log" | LC_ALL=C awk 'NF { line=$0 } END { print line }')
         fi
+        if [ -z "$fail_reason" ] && [ -s "$prog_log" ]; then
+            fail_reason=$(LC_ALL=C tr '\r' '\n' < "$prog_log" | LC_ALL=C awk 'NF && $0 !~ /^Hashed / && $0 !~ /^mktorrent / { line=$0 } END { print line }')
+        fi
+        [ -n "$fail_reason" ] || fail_reason="mktorrent 执行失败 (退出码 ${mktorrent_status})"
         case "$effective_piece_size" in
             14|29|30)
-                color_echo "33" "提示: 当前分片大小指数为 $effective_piece_size；标准 mktorrent 1.1 仅支持 15-28（32KiB-256MiB），仅扩展分支支持 14-30，请改用 15-28 或 auto" >&2
+                fail_reason="${fail_reason}（当前分片大小指数 ${effective_piece_size}；标准 mktorrent 1.1 仅支持 15-28）"
                 ;;
         esac
+        progress_ui_record_failure "$fail_detail_file" "$SRC_DIR" "$fail_reason"
+        progress_ui_summary "制种" 0 1 "$fail_detail_file"
         remove_temp_path "$temp_out_dir"
         [ -n "$torrent_stage_dir" ] && remove_temp_path "$torrent_stage_dir"
-        show_separator
-        pause_and_continue
         return 1
     fi
 }
@@ -5932,6 +7188,12 @@ generate_single_video_thumbnail() {
     local ts_px=18 ts_margin=8 ts_margin_x=10 ts_box_pad=3 ts_xy=""
     local i=0 idx=0 offset="" ts_hms="" frame_name="" cell_vf=""
     local grid_w=0 grid_h=0 header_h=0 grid_pad_vf=""
+    local quiet_logs=0 sub_pct=0 ff_err_line=""
+
+    LAST_TASK_ERROR=""
+    if [ "${PROGRESS_UI_SUPPRESS_LOGS:-0}" = "1" ] || [ "${PROGRESS_UI_ACTIVE:-0}" = "1" ]; then
+        quiet_logs=1
+    fi
 
     safe_vid=$(safe_path "$video_file")
     probe_path=$(ffmpeg_safe_input_path "$video_file")
@@ -5949,20 +7211,22 @@ generate_single_video_thumbnail() {
         duration_int="${duration%%.*}"
     fi
     if ! [[ "$duration_int" =~ ^[0-9]+$ ]]; then
-        color_echo "31" "✗ 无法读取视频时长: $filename"
+        LAST_TASK_ERROR="无法读取视频时长"
+        [ "$quiet_logs" = "0" ] && color_echo "31" "✗ 无法读取视频时长: $filename"
         return 1
     fi
     if (( 10#$duration_int < 10 )); then
-        color_echo "33" "⚠️ 跳过短视频（短于10秒）: $filename"
+        LAST_TASK_ERROR="视频短于10秒已跳过"
+        [ "$quiet_logs" = "0" ] && color_echo "33" "⚠️ 跳过短视频（短于10秒）: $filename"
         return 2
     fi
 
     validate_thumb_canvas_width "$target_w" || target_w="2048"
     validate_timestamp_pos "$ts_pos" || ts_pos="bottom-center"
 
-    temp_dir=$(mktemp -d) || return 1
-    temp_dir=$(normalize_path "$temp_dir") || { rm -rf -- "$temp_dir"; return 1; }
-    register_temp_path "$temp_dir" || { rm -rf -- "$temp_dir"; return 1; }
+    temp_dir=$(mktemp -d) || { LAST_TASK_ERROR="无法创建临时目录"; return 1; }
+    temp_dir=$(normalize_path "$temp_dir") || { rm -rf -- "$temp_dir"; LAST_TASK_ERROR="无法规范化临时目录"; return 1; }
+    register_temp_path "$temp_dir" || { rm -rf -- "$temp_dir"; LAST_TASK_ERROR="无法注册临时目录"; return 1; }
 
     get_video_info "$video_file"
 
@@ -6057,11 +7321,17 @@ generate_single_video_thumbnail() {
 
         if ! (CDPATH='' cd -- "$temp_dir" && \
             ffmpeg -nostdin -loglevel error -y -ss "$offset" -i "$abs_video" \
-                -frames:v 1 -update 1 -vf "$cell_vf" -q:v 2 "$frame_name" </dev/null) || \
+                -frames:v 1 -update 1 -vf "$cell_vf" -q:v 2 "$frame_name" </dev/null 2>"$temp_dir/ffmpeg.err") || \
             [ ! -s "$temp_dir/$frame_name" ]; then
-            color_echo "31" "✗ 抽取第 $idx 帧失败: $filename"
+            ff_err_line=$(awk 'NF { line=$0 } END { print line }' "$temp_dir/ffmpeg.err" 2>/dev/null || true)
+            LAST_TASK_ERROR="抽取第 ${idx} 帧失败${ff_err_line:+: $ff_err_line}"
+            [ "$quiet_logs" = "0" ] && color_echo "31" "✗ 抽取第 $idx 帧失败: $filename"
             remove_temp_path "$temp_dir"
             return 1
+        fi
+        if [ "$PROGRESS_UI_ACTIVE" = "1" ] && (( PROGRESS_UI_BATCH_TOTAL > 0 )); then
+            sub_pct=$(( (idx * 90) / 16 ))
+            progress_ui_render "$video_file" "正在作图" "${PROGRESS_UI_BATCH_CUR:-1}" "${PROGRESS_UI_BATCH_TOTAL:-1}" "$sub_pct"
         fi
     done
 
@@ -6069,21 +7339,24 @@ generate_single_video_thumbnail() {
         ffmpeg -nostdin -loglevel error -y -framerate 1 -start_number 0 \
             -i "frame_%02d.jpg" \
             -vf "tile=4x4:padding=${gutter}:margin=${outer}:color=white,pad=iw+mod(iw\,2):ih+mod(ih\,2):0:0:color=white" \
-            -frames:v 1 -update 1 -q:v 2 "grid.jpg" </dev/null) || [ ! -s "$temp_dir/grid.jpg" ]; then
-        color_echo "31" "✗ 网格生成失败: $filename"
+            -frames:v 1 -update 1 -q:v 2 "grid.jpg" </dev/null 2>"$temp_dir/ffmpeg.err") || [ ! -s "$temp_dir/grid.jpg" ]; then
+        ff_err_line=$(awk 'NF { line=$0 } END { print line }' "$temp_dir/ffmpeg.err" 2>/dev/null || true)
+        LAST_TASK_ERROR="网格拼接失败${ff_err_line:+: $ff_err_line}"
+        [ "$quiet_logs" = "0" ] && color_echo "31" "✗ 网格生成失败: $filename"
         remove_temp_path "$temp_dir"
         return 1
     fi
 
     if [ "${NO_HEADER:-0}" = "1" ]; then
         if ! atomic_publish_file "$temp_dir/grid.jpg" "$output_path"; then
-            color_echo "31" "✗ 保存详细缩略图失败: $output_path"
+            LAST_TASK_ERROR="保存详细缩略图失败"
+            [ "$quiet_logs" = "0" ] && color_echo "31" "✗ 保存详细缩略图失败: $output_path"
             rm -f -- "$output_path"
             remove_temp_path "$temp_dir"
             return 1
         fi
         remove_temp_path "$temp_dir"
-        color_echo "32" "✓ 已生成详细缩略图（无顶部信息栏）: $output_path"
+        [ "$quiet_logs" = "0" ] && color_echo "32" "✓ 已生成详细缩略图（无顶部信息栏）: $output_path"
         return 0
     fi
 
@@ -6094,8 +7367,9 @@ generate_single_video_thumbnail() {
     fi
 
     header_h=$(compute_compact_header_height "$cell_h" 84) || header_h="$cell_h"
-    if ! render_header_strip "$grid_w" "$temp_dir/header.png" "video" "$header_h" || [ ! -s "$temp_dir/header.png" ]; then
-        color_echo "31" "✗ 渲染顶部信息栏失败: $filename"
+    if ! render_header_strip "$grid_w" "$temp_dir/header.png" "video" "$header_h" >/dev/null 2>"$temp_dir/ffmpeg.err" || [ ! -s "$temp_dir/header.png" ]; then
+        LAST_TASK_ERROR="渲染顶部信息栏失败"
+        [ "$quiet_logs" = "0" ] && color_echo "31" "✗ 渲染顶部信息栏失败: $filename"
         rm -f -- "$output_path"
         remove_temp_path "$temp_dir"
         return 1
@@ -6104,41 +7378,55 @@ generate_single_video_thumbnail() {
     if ! (CDPATH='' cd -- "$temp_dir" && \
         ffmpeg -nostdin -loglevel error -y -i "header.png" -i "grid.jpg" \
             -filter_complex "[0:v][1:v]vstack=inputs=2" \
-            -frames:v 1 -update 1 -q:v 2 "final.jpg" </dev/null) || [ ! -s "$temp_dir/final.jpg" ]; then
-        color_echo "31" "✗ 合成详细缩略图失败: $filename"
+            -frames:v 1 -update 1 -q:v 2 "final.jpg" </dev/null 2>"$temp_dir/ffmpeg.err") || [ ! -s "$temp_dir/final.jpg" ]; then
+        ff_err_line=$(awk 'NF { line=$0 } END { print line }' "$temp_dir/ffmpeg.err" 2>/dev/null || true)
+        LAST_TASK_ERROR="合成详细缩略图失败${ff_err_line:+: $ff_err_line}"
+        [ "$quiet_logs" = "0" ] && color_echo "31" "✗ 合成详细缩略图失败: $filename"
         rm -f -- "$output_path"
         remove_temp_path "$temp_dir"
         return 1
     fi
 
     if ! atomic_publish_file "$temp_dir/final.jpg" "$output_path"; then
-        color_echo "31" "✗ 保存详细缩略图失败: $output_path"
+        LAST_TASK_ERROR="保存详细缩略图失败"
+        [ "$quiet_logs" = "0" ] && color_echo "31" "✗ 保存详细缩略图失败: $output_path"
         rm -f -- "$output_path"
         remove_temp_path "$temp_dir"
         return 1
     fi
 
     remove_temp_path "$temp_dir"
-    color_echo "32" "✓ 已生成详细缩略图: $output_path"
+    [ "$quiet_logs" = "0" ] && color_echo "32" "✓ 已生成详细缩略图: $output_path"
     return 0
 }
 
 generate_combined_thumbnails() {
-    echo "开始生成合并缩略图..."
     create_thumbnail_markers "combined" || return 1
 
-    local temp_dir="" idx=0 video="" safe_vid="" probe_path="" abs_video="" video_name=""
+    local temp_dir="" idx=0 cur=0 video="" safe_vid="" probe_path="" abs_video="" video_name=""
     local duration="" duration_int="" mid_sec=0 frame_name=""
     local count=0 cols=1 rows=1 montage="" extract_w=480 extract_h=270
     local tile_cell_w=320 tile_cell_h=180 montage_w=0 header_h=0
-    local failed_count=0 total_bytes=0 fsize=0
+    local failed_count=0 total_bytes=0 fsize=0 ff_err_line=""
     local dir_label="" total_size_human="" total_bytes_comma=""
+    local own_fail_file="" fail_file="${THUMB_BATCH_FAIL_FILE:-}"
     local -a successful_videos=()
     local -a skipped_videos=()
 
-    temp_dir=$(mktemp -d) || return 1
-    temp_dir=$(normalize_path "$temp_dir") || { rm -rf -- "$temp_dir"; return 1; }
-    register_temp_path "$temp_dir" || { rm -rf -- "$temp_dir"; return 1; }
+    THUMB_STEP_OK=0
+    THUMB_STEP_FAIL=0
+    THUMB_STEP_SKIP=0
+
+    if [ "${THUMB_BATCH_MANAGED:-0}" != "1" ]; then
+        own_fail_file=$(mktemp) || return 1
+        register_temp_path "$own_fail_file" || { rm -f -- "$own_fail_file"; return 1; }
+        fail_file="$own_fail_file"
+        progress_ui_init
+    fi
+
+    temp_dir=$(mktemp -d) || { [ -n "$own_fail_file" ] && remove_temp_path "$own_fail_file"; return 1; }
+    temp_dir=$(normalize_path "$temp_dir") || { rm -rf -- "$temp_dir"; [ -n "$own_fail_file" ] && remove_temp_path "$own_fail_file"; return 1; }
+    register_temp_path "$temp_dir" || { rm -rf -- "$temp_dir"; [ -n "$own_fail_file" ] && remove_temp_path "$own_fail_file"; return 1; }
 
     if (( total_videos <= 1 )); then
         extract_w=640
@@ -6152,10 +7440,13 @@ generate_combined_thumbnails() {
     fi
 
     for video in "${video_files[@]}"; do
+        cur=$((cur + 1))
         safe_vid=$(safe_path "$video")
         probe_path=$(ffmpeg_safe_input_path "$video")
         abs_video=$(normalize_path "$safe_vid" 2>/dev/null) || abs_video="$probe_path"
         video_name=$(basename -- "$safe_vid")
+
+        progress_ui_render "$video" "正在作图" "$cur" "$total_videos" 40
 
         duration=$(ffprobe_first_value -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "$probe_path")
         if ! [[ "$duration" =~ ^([0-9]+(\.[0-9]+)?|\.[0-9]+)$ ]]; then
@@ -6167,12 +7458,11 @@ generate_combined_thumbnails() {
             duration_int="${duration%%.*}"
         fi
         if ! [[ "$duration_int" =~ ^[0-9]+$ ]]; then
-            color_echo "31" "✗ 无法读取视频时长: $video_name"
+            progress_ui_record_failure "$fail_file" "$video" "无法读取视频时长"
             failed_count=$((failed_count + 1))
             continue
         fi
         if (( 10#$duration_int < 10 )); then
-            color_echo "33" "⚠️ 跳过短视频（短于10秒）: $video_name"
             skipped_videos+=("$video")
             continue
         fi
@@ -6182,29 +7472,38 @@ generate_combined_thumbnails() {
         if (CDPATH='' cd -- "$temp_dir" && \
             ffmpeg -nostdin -y -ss "$mid_sec" -i "$abs_video" \
                 -vf "scale=${extract_w}:${extract_h}:force_original_aspect_ratio=decrease:flags=lanczos,pad=${extract_w}:${extract_h}:(ow-iw)/2:(oh-ih)/2:color=black" \
-                -frames:v 1 -update 1 -q:v 2 -loglevel error "$frame_name" </dev/null) && \
+                -frames:v 1 -update 1 -q:v 2 -loglevel error "$frame_name" </dev/null 2>"$temp_dir/ffmpeg.err") && \
             [ -s "$temp_dir/$frame_name" ]; then
             successful_videos+=("$video")
             fsize=$(get_file_size "$video" 2>/dev/null) || fsize=0
             total_bytes=$((total_bytes + fsize))
             idx=$((idx + 1))
+            progress_ui_render "$video" "正在作图" "$cur" "$total_videos" 90
         else
-            color_echo "31" "✗ 无法生成中间帧: $video_name"
+            ff_err_line=$(awk 'NF { line=$0 } END { print line }' "$temp_dir/ffmpeg.err" 2>/dev/null || true)
+            progress_ui_record_failure "$fail_file" "$video" "无法抽取中间帧${ff_err_line:+: $ff_err_line}"
             failed_count=$((failed_count + 1))
         fi
     done
 
     count=${#successful_videos[@]}
+    THUMB_STEP_SKIP="${#skipped_videos[@]}"
     if (( count == 0 )); then
         for video in "${skipped_videos[@]}"; do
             remove_thumbnail_marker "combined" "$video"
         done
         if (( failed_count == 0 )) && [ "${#skipped_videos[@]}" -gt 0 ]; then
-            color_echo "33" "⚠️ 所有视频均短于10秒，已跳过合并缩略图生成"
+            progress_ui_record_failure "$fail_file" "$SRC_DIR" "所有视频均短于10秒，未生成合并缩略图"
+            THUMB_STEP_FAIL=1
         else
-            color_echo "31" "✗ 没有可用于合并的缩略图"
+            THUMB_STEP_FAIL="$failed_count"
         fi
+        THUMB_STEP_OK=0
         remove_temp_path "$temp_dir"
+        if [ -n "$own_fail_file" ]; then
+            progress_ui_summary "合并缩略图" 0 "$THUMB_STEP_FAIL" "$own_fail_file"
+            remove_temp_path "$own_fail_file"
+        fi
         return 1
     fi
 
@@ -6212,7 +7511,8 @@ generate_combined_thumbnails() {
     rows=$(((count + cols - 1) / cols))
     montage="$THUMBS_DIR/combined_thumbnails.jpg"
     rm -f -- "$montage"
-    echo "布局: ${cols}x${rows}"
+
+    progress_ui_render "$montage" "正在作图" "$total_videos" "$total_videos" 95
 
     if (( cols == 1 )); then
         tile_cell_w=640
@@ -6228,16 +7528,30 @@ generate_combined_thumbnails() {
     if ! (CDPATH='' cd -- "$temp_dir" && \
         ffmpeg -nostdin -y -framerate 1 -start_number 0 -i "t_%06d.jpg" \
             -vf "scale=${tile_cell_w}:${tile_cell_h}:flags=lanczos,pad=iw+2:ih+2:1:1:color=0x333333,tile=${cols}x${rows}:nb_frames=${count}:padding=6:margin=6:color=white,pad=iw+mod(iw\,2):ih+mod(ih\,2):0:0:color=white" \
-            -frames:v 1 -update 1 -q:v 2 -loglevel error "montage.jpg" </dev/null) || \
+            -frames:v 1 -update 1 -q:v 2 -loglevel error "montage.jpg" </dev/null 2>"$temp_dir/ffmpeg.err") || \
         [ ! -s "$temp_dir/montage.jpg" ]; then
-        color_echo "31" "✗ 合并缩略图失败"
+        ff_err_line=$(awk 'NF { line=$0 } END { print line }' "$temp_dir/ffmpeg.err" 2>/dev/null || true)
+        progress_ui_record_failure "$fail_file" "$montage" "合并缩略图拼接失败${ff_err_line:+: $ff_err_line}"
+        THUMB_STEP_OK=0
+        THUMB_STEP_FAIL=$((failed_count + 1))
         remove_temp_path "$temp_dir"
+        if [ -n "$own_fail_file" ]; then
+            progress_ui_summary "合并缩略图" 0 "$THUMB_STEP_FAIL" "$own_fail_file"
+            remove_temp_path "$own_fail_file"
+        fi
         return 1
     fi
 
     if [ "${NO_HEADER:-0}" = "1" ]; then
         if ! atomic_publish_file "$temp_dir/montage.jpg" "$montage"; then
+            progress_ui_record_failure "$fail_file" "$montage" "保存合并缩略图失败"
+            THUMB_STEP_OK=0
+            THUMB_STEP_FAIL=$((failed_count + 1))
             remove_temp_path "$temp_dir"
+            if [ -n "$own_fail_file" ]; then
+                progress_ui_summary "合并缩略图" 0 "$THUMB_STEP_FAIL" "$own_fail_file"
+                remove_temp_path "$own_fail_file"
+            fi
             return 1
         fi
     else
@@ -6252,29 +7566,50 @@ generate_combined_thumbnails() {
 
         header_h=$(compute_compact_header_height "$tile_cell_h" 108) || header_h="$tile_cell_h"
         if ! render_header_strip "$montage_w" "$temp_dir/header.png" "combined" "$header_h" \
-            "$dir_label" "$count" "$total_size_human" "$total_bytes_comma" || \
+            "$dir_label" "$count" "$total_size_human" "$total_bytes_comma" >/dev/null 2>"$temp_dir/ffmpeg.err" || \
             [ ! -s "$temp_dir/header.png" ]; then
-            color_echo "31" "✗ 渲染合并图信息栏失败"
+            progress_ui_record_failure "$fail_file" "$montage" "渲染合并图信息栏失败"
+            THUMB_STEP_OK=0
+            THUMB_STEP_FAIL=$((failed_count + 1))
             remove_temp_path "$temp_dir"
+            if [ -n "$own_fail_file" ]; then
+                progress_ui_summary "合并缩略图" 0 "$THUMB_STEP_FAIL" "$own_fail_file"
+                remove_temp_path "$own_fail_file"
+            fi
             return 1
         fi
 
         if ! (CDPATH='' cd -- "$temp_dir" && \
             ffmpeg -nostdin -y -i "header.png" -i "montage.jpg" \
                 -filter_complex "[0:v][1:v]vstack=inputs=2" \
-                -frames:v 1 -update 1 -q:v 2 -loglevel error "combined_with_info.jpg" </dev/null) || \
+                -frames:v 1 -update 1 -q:v 2 -loglevel error "combined_with_info.jpg" </dev/null 2>"$temp_dir/ffmpeg.err") || \
             [ ! -s "$temp_dir/combined_with_info.jpg" ]; then
-            color_echo "31" "✗ 合成合并图信息栏失败"
+            ff_err_line=$(awk 'NF { line=$0 } END { print line }' "$temp_dir/ffmpeg.err" 2>/dev/null || true)
+            progress_ui_record_failure "$fail_file" "$montage" "合成合并图信息栏失败${ff_err_line:+: $ff_err_line}"
+            THUMB_STEP_OK=0
+            THUMB_STEP_FAIL=$((failed_count + 1))
             remove_temp_path "$temp_dir"
+            if [ -n "$own_fail_file" ]; then
+                progress_ui_summary "合并缩略图" 0 "$THUMB_STEP_FAIL" "$own_fail_file"
+                remove_temp_path "$own_fail_file"
+            fi
             return 1
         fi
 
         if ! atomic_publish_file "$temp_dir/combined_with_info.jpg" "$montage"; then
+            progress_ui_record_failure "$fail_file" "$montage" "保存合并缩略图失败"
+            THUMB_STEP_OK=0
+            THUMB_STEP_FAIL=$((failed_count + 1))
             remove_temp_path "$temp_dir"
+            if [ -n "$own_fail_file" ]; then
+                progress_ui_summary "合并缩略图" 0 "$THUMB_STEP_FAIL" "$own_fail_file"
+                remove_temp_path "$own_fail_file"
+            fi
             return 1
         fi
     fi
 
+    progress_ui_render "$montage" "正在作图" "$total_videos" "$total_videos" 100
     remove_temp_path "$temp_dir"
 
     for video in "${successful_videos[@]}"; do
@@ -6284,30 +7619,46 @@ generate_combined_thumbnails() {
         remove_thumbnail_marker "combined" "$video"
     done
 
-    if (( failed_count > 0 )); then
-        color_echo "31" "✗ 合并图已生成，但有 $failed_count 个视频处理失败"
-        return 1
+    THUMB_STEP_OK="$count"
+    THUMB_STEP_FAIL="$failed_count"
+
+    if [ -n "$own_fail_file" ]; then
+        progress_ui_summary "合并缩略图" "$count" "$failed_count" "$own_fail_file" "输出文件: $montage"
+        remove_temp_path "$own_fail_file"
     fi
 
-    color_echo "32" "✓ 已生成自适应合并缩略图: $montage"
+    if (( failed_count > 0 )); then
+        return 1
+    fi
     return 0
 }
 
 # 生成详细缩略图（输出路径保留源视频完整文件名与扩展名，避免同名不同格式碰撞）
 generate_detailed_thumbnails() {
-    echo "开始生成详细缩略图..."
-    show_separator
     create_thumbnail_markers "detailed" || return 1
 
     local current=0 failed=0 skipped=0 generated=0 rc=0
-    local video safe_vid filename relative_path output_path progress_percent
+    local video="" relative_path="" output_path=""
+    local own_fail_file="" fail_file="${THUMB_BATCH_FAIL_FILE:-}"
+
+    THUMB_STEP_OK=0
+    THUMB_STEP_FAIL=0
+    THUMB_STEP_SKIP=0
+
+    if [ "${THUMB_BATCH_MANAGED:-0}" != "1" ]; then
+        own_fail_file=$(mktemp) || return 1
+        register_temp_path "$own_fail_file" || { rm -f -- "$own_fail_file"; return 1; }
+        fail_file="$own_fail_file"
+        progress_ui_init
+    fi
+
+    local prev_suppress="${PROGRESS_UI_SUPPRESS_LOGS:-0}"
+    PROGRESS_UI_SUPPRESS_LOGS="1"
     for video in "${video_files[@]}"; do
         current=$((current + 1))
-        safe_vid=$(safe_path "$video")
-        filename=$(basename -- "$safe_vid")
-        progress_percent=$((current * 100 / total_videos))
-        printf '[%d/%d] (%d%%) 正在生成: %s\n' \
-            "$current" "$total_videos" "$progress_percent" "$filename"
+        PROGRESS_UI_BATCH_CUR="$current"
+        PROGRESS_UI_BATCH_TOTAL="$total_videos"
+        progress_ui_render "$video" "正在作图" "$current" "$total_videos" 5
 
         set_thumbnail_relative_path "$video"
         relative_path="$THUMB_RELATIVE_PATH"
@@ -6318,27 +7669,39 @@ generate_detailed_thumbnails() {
         if [ "$rc" -eq 0 ]; then
             generated=$((generated + 1))
             remove_thumbnail_marker "detailed" "$video"
+            progress_ui_render "$video" "正在作图" "$current" "$total_videos" 100
         elif [ "$rc" -eq 2 ]; then
             skipped=$((skipped + 1))
             remove_thumbnail_marker "detailed" "$video"
         else
             failed=$((failed + 1))
+            progress_ui_record_failure "$fail_file" "$video" "${LAST_TASK_ERROR:-生成详细缩略图失败}"
         fi
     done
 
-    show_separator
-    if (( failed > 0 )); then
-        color_echo "31" "✗ 详细缩略图生成结束，失败 $failed 个"
-        return 1
-    fi
-    if (( generated == 0 )) && (( skipped > 0 )); then
-        color_echo "33" "⚠️ 所有视频均短于10秒，未生成详细缩略图（已跳过 $skipped 个）"
-        return 1
+    PROGRESS_UI_SUPPRESS_LOGS="$prev_suppress"
+    PROGRESS_UI_BATCH_CUR="0"
+    PROGRESS_UI_BATCH_TOTAL="0"
+    THUMB_STEP_OK="$generated"
+    THUMB_STEP_FAIL="$failed"
+    THUMB_STEP_SKIP="$skipped"
+
+    if (( generated == 0 )) && (( skipped > 0 )) && (( failed == 0 )); then
+        progress_ui_record_failure "$fail_file" "$SRC_DIR" "所有视频均短于10秒，未生成详细缩略图（已跳过 ${skipped} 个）"
+        failed=1
+        THUMB_STEP_FAIL=1
     fi
 
-    color_echo "32" "✓ 详细缩略图生成完毕"
-    echo "共处理 $total_videos 个视频文件（成功 $generated 个，跳过短视频 $skipped 个）"
-    echo "详细缩略图文件夹: $THUMBS_DIR/detailed"
+    if [ -n "$own_fail_file" ]; then
+        local hint=""
+        [ "$generated" -gt 0 ] && hint="详细缩略图目录: $THUMBS_DIR/detailed"
+        progress_ui_summary "详细缩略图" "$generated" "$failed" "$own_fail_file" "$hint"
+        remove_temp_path "$own_fail_file"
+    fi
+
+    if (( failed > 0 )); then
+        return 1
+    fi
     return 0
 }
 
@@ -6683,18 +8046,32 @@ generate_single_gif() {
     dur_tag=$(format_duration_tag "$clip_dur")
     output_path="${THUMBS_DIR}/gif/clips/${relative_path}_${start_tag}_${dur_tag}.${fmt}"
 
-    echo "正在制作单段动图: $filename"
-    echo "  时段: $(format_seconds_hms "$start_sec") (+${clip_dur}s) | 格式: ${fmt} | 长边上限: ${max_edge}px | 帧率: ${fps}fps | 上限: $([ "$target_bytes" -eq 0 ] && printf '无限制' || printf '%sMB' "$req_max_mb")"
-
     # 6. 沙盒编码与 3 轮确定性体积收敛
     temp_dir=$(mktemp -d) || return 1
     temp_dir=$(normalize_path "$temp_dir") || { rm -rf -- "$temp_dir"; return 1; }
     register_temp_path "$temp_dir" || { rm -rf -- "$temp_dir"; return 1; }
 
+    local fail_detail_file="$temp_dir/gif.fail"
+    local ff_err_line="" round_pct=25
+    : > "$fail_detail_file"
+    LAST_TASK_ERROR=""
+
     command -v gifsicle &>/dev/null && has_gifsicle=1
     best_size=0
 
+    if [ "${PROGRESS_UI_MANAGED:-0}" != "1" ]; then
+        progress_ui_init
+    fi
+
     for round in 0 1 2 3; do
+        case "$round" in
+            0) round_pct=25 ;;
+            1) round_pct=55 ;;
+            2) round_pct=75 ;;
+            3) round_pct=90 ;;
+        esac
+        progress_ui_render "$video_file" "正在作图" 1 1 "$round_pct"
+
         if [ "$fmt" = "gif" ]; then
             case "$round" in
                 0)
@@ -6730,9 +8107,6 @@ generate_single_gif() {
                     dither_extra=":bayer_scale=3"
                     ;;
             esac
-            if [ "$round" -gt 0 ]; then
-                echo "  [收敛第 ${round}/3 轮] 调整参数: 长边 ${cur_edge}px, ${cur_fps}fps, ${colors}色 + bayer_scale=3..."
-            fi
         else
             case "$round" in
                 0)
@@ -6756,9 +8130,6 @@ generate_single_gif() {
                     webp_q=42
                     ;;
             esac
-            if [ "$round" -gt 0 ]; then
-                echo "  [收敛第 ${round}/3 轮] 调整参数: 长边 ${cur_edge}px, ${cur_fps}fps, quality=${webp_q}..."
-            fi
         fi
 
         base_vf="fps=${cur_fps},scale='if(gte(iw,ih),min(${cur_edge},iw),-2)':'if(gte(iw,ih),-2,min(${cur_edge},ih))':flags=lanczos,scale=trunc(iw/2)*2:trunc(ih/2)*2"
@@ -6769,17 +8140,22 @@ generate_single_gif() {
             full_vf="${base_vf},split[s0][s1];[s0]palettegen=max_colors=${colors}:stats_mode=${stats_mode}:reserve_transparent=0[p];[s1][p]paletteuse=dither=${dither}${dither_extra}:diff_mode=rectangle"
             (CDPATH='' cd -- "$temp_dir" && \
                 ffmpeg -nostdin -loglevel error -y -ss "$start_sec" -t "$clip_dur" -i "$abs_video" \
-                    -vf "$full_vf" -loop 0 -an -sn -dn "attempt.gif" </dev/null) || enc_rc=$?
+                    -vf "$full_vf" -loop 0 -an -sn -dn "attempt.gif" </dev/null 2>"$temp_dir/ffmpeg.err") || enc_rc=$?
         else
             full_vf="${base_vf},format=yuv420p"
             (CDPATH='' cd -- "$temp_dir" && \
                 ffmpeg -nostdin -loglevel error -y -ss "$start_sec" -t "$clip_dur" -i "$abs_video" \
-                    -vf "$full_vf" -c:v libwebp_anim -lossless 0 -quality "$webp_q" -compression_level 4 -loop 0 -an -sn -dn "attempt.webp" </dev/null) || enc_rc=$?
+                    -vf "$full_vf" -c:v libwebp_anim -lossless 0 -quality "$webp_q" -compression_level 4 -loop 0 -an -sn -dn "attempt.webp" </dev/null 2>"$temp_dir/ffmpeg.err") || enc_rc=$?
         fi
 
         if [ "$enc_rc" -ne 0 ] || [ ! -s "$temp_dir/attempt.${fmt}" ]; then
             if [ "$round" -eq 0 ]; then
-                color_echo "31" "✗ 单段动图编码失败: $filename" >&2
+                ff_err_line=$(awk 'NF { line=$0 } END { print line }' "$temp_dir/ffmpeg.err" 2>/dev/null || true)
+                LAST_TASK_ERROR="单段动图编码失败${ff_err_line:+: $ff_err_line}"
+                progress_ui_record_failure "$fail_detail_file" "$video_file" "$LAST_TASK_ERROR"
+                if [ "${PROGRESS_UI_MANAGED:-0}" != "1" ]; then
+                    progress_ui_summary "单段动图" 0 1 "$fail_detail_file"
+                fi
                 remove_temp_path "$temp_dir"
                 return 1
             fi
@@ -6798,7 +8174,6 @@ generate_single_gif() {
 
         # 首轮超限时，若已安装 gifsicle 先尝试无损/轻损二次压缩
         if [ "$fmt" = "gif" ] && [ "$round" -eq 0 ] && [ "$has_gifsicle" = "1" ]; then
-            echo "  [gifsicle] 尝试 -O3 --lossy=80 压缩..."
             if (CDPATH='' cd -- "$temp_dir" && \
                 gifsicle -O3 --lossy=80 "attempt.gif" -o "opt.gif" </dev/null 2>/dev/null) && \
                 [ -s "$temp_dir/opt.gif" ]; then
@@ -6815,7 +8190,6 @@ generate_single_gif() {
 
         # 第 3 轮仍超限时，若已安装 gifsicle 追加 --lossy=100
         if [ "$fmt" = "gif" ] && [ "$round" -eq 3 ] && [ "$has_gifsicle" = "1" ]; then
-            echo "  [gifsicle] 尝试 -O3 --lossy=100 最终压缩..."
             if (CDPATH='' cd -- "$temp_dir" && \
                 gifsicle -O3 --lossy=100 "attempt.gif" -o "opt.gif" </dev/null 2>/dev/null) && \
                 [ -s "$temp_dir/opt.gif" ]; then
@@ -6826,34 +8200,38 @@ generate_single_gif() {
                 fi
             fi
         fi
-
-        if [ "$round" -eq 0 ] && (( best_size > target_bytes )); then
-            attempt_mb=$(LC_ALL=C awk -v s="$best_size" 'BEGIN { printf "%.2f", s / 1048576 }')
-            echo "  当前体积 ${attempt_mb}MB 超过上限 ${req_max_mb}MB，启动最多 3 轮自动收敛..."
-        fi
     done
 
     if [ ! -s "$temp_dir/best.${fmt}" ]; then
-        color_echo "31" "✗ 单段动图生成失败（无有效输出）: $filename" >&2
+        LAST_TASK_ERROR="单段动图生成失败（无有效输出）"
+        progress_ui_record_failure "$fail_detail_file" "$video_file" "$LAST_TASK_ERROR"
+        if [ "${PROGRESS_UI_MANAGED:-0}" != "1" ]; then
+            progress_ui_summary "单段动图" 0 1 "$fail_detail_file"
+        fi
         remove_temp_path "$temp_dir"
         return 1
-    fi
-
-    if (( target_bytes > 0 )) && (( best_size > target_bytes )); then
-        best_mb=$(LC_ALL=C awk -v s="$best_size" 'BEGIN { printf "%.2f", s / 1048576 }')
-        cap_mb="$req_max_mb"
-        color_echo "33" "⚠️ 经过 3 轮自动收敛后体积（${best_mb}MB）仍超过上限（${cap_mb}MB），已保留体积最小版本"
     fi
 
     if ! atomic_publish_file "$temp_dir/best.${fmt}" "$output_path"; then
-        color_echo "31" "✗ 保存单段动图失败: $output_path" >&2
+        LAST_TASK_ERROR="保存单段动图失败: $output_path"
+        progress_ui_record_failure "$fail_detail_file" "$video_file" "$LAST_TASK_ERROR"
+        if [ "${PROGRESS_UI_MANAGED:-0}" != "1" ]; then
+            progress_ui_summary "单段动图" 0 1 "$fail_detail_file"
+        fi
         remove_temp_path "$temp_dir"
         return 1
     fi
 
+    progress_ui_render "$video_file" "正在作图" 1 1 100
     remove_temp_path "$temp_dir"
     best_mb=$(LC_ALL=C awk -v s="$best_size" 'BEGIN { printf "%.2f", s / 1048576 }')
-    color_echo "32" "✓ 已生成单段动图（${best_mb}MB）: $output_path"
+    local gif_hint="输出文件: ${output_path} (${best_mb}MB)"
+    if (( target_bytes > 0 )) && (( best_size > target_bytes )); then
+        gif_hint="${gif_hint}（注: 经 3 轮收敛后仍超上限 ${req_max_mb}MB，已保留最小版本）"
+    fi
+    if [ "${PROGRESS_UI_MANAGED:-0}" != "1" ]; then
+        progress_ui_summary "单段动图" 1 0 "" "$gif_hint"
+    fi
     return 0
 }
 
@@ -6970,16 +8348,23 @@ generate_video_gif_grid() {
     rm -f -- "$output_path"
 
     # 2. 探测视频元数据（填充 VIDEO_INFO_* 供 render_header_strip 复用）
+    LAST_TASK_ERROR=""
+    local quiet_logs=0
+    if [ "${PROGRESS_UI_SUPPRESS_LOGS:-0}" = "1" ] || [ "${PROGRESS_UI_ACTIVE:-0}" = "1" ]; then
+        quiet_logs=1
+    fi
     get_video_info "$video_file"
     if ! [[ "${VIDEO_INFO_WIDTH:-}" =~ ^[1-9][0-9]*$ ]] || ! [[ "${VIDEO_INFO_HEIGHT:-}" =~ ^[1-9][0-9]*$ ]]; then
-        color_echo "31" "✗ 无法读取有效视频流（可能损坏或纯音频）: $filename" >&2
+        LAST_TASK_ERROR="无法读取有效视频流（可能损坏或纯音频）"
+        [ "$quiet_logs" = "0" ] && color_echo "31" "✗ 无法读取有效视频流（可能损坏或纯音频）: $filename" >&2
         return 1
     fi
 
     duration_raw="${VIDEO_INFO_DURATION_SEC:-}"
     if ! [[ "$duration_raw" =~ ^([0-9]+(\.[0-9]+)?|\.[0-9]+)$ ]] || \
         ! LC_ALL=C awk -v d="$duration_raw" 'BEGIN { exit ((d + 0) >= 1.0 ? 0 : 1) }'; then
-        color_echo "31" "✗ 视频时长短于 1.0 秒或无法读取时长，无法生成动图拼图: $filename" >&2
+        LAST_TASK_ERROR="视频时长短于 1.0 秒或无法读取时长"
+        [ "$quiet_logs" = "0" ] && color_echo "31" "✗ 视频时长短于 1.0 秒或无法读取时长，无法生成动图拼图: $filename" >&2
         return 1
     fi
 
@@ -7004,7 +8389,7 @@ generate_video_gif_grid() {
             printf "%.3f\n", e
         }')
         is_short_fallback=1
-        color_echo "33" "⚠️ 短视频（${duration_raw}s）启用动图拼图降级模式（单格 ${eff_clip}s，均分采样）"
+        [ "$quiet_logs" = "0" ] && color_echo "33" "⚠️ 短视频（${duration_raw}s）启用动图拼图降级模式（单格 ${eff_clip}s，均分采样）"
     fi
 
     timestamps=()
@@ -7057,11 +8442,28 @@ generate_video_gif_grid() {
     header_rendered_key=""
     header_has_logo=0
 
-    echo "正在制作 ${rows}×${cols} 动图拼图: $filename"
-    echo "  格式: ${fmt} | 每格: ${eff_clip}s | 目标宽: ${target_w}px | 帧率: ${fps}fps | 顶部栏: $([ "$use_header" = "1" ] && printf '开启' || printf '关闭') | 上限: $([ "$target_bytes" -eq 0 ] && printf '无限制' || printf '%sMB' "$req_max_mb")"
+    local fail_detail_file="$temp_dir/grid.fail"
+    local ff_err_line="" round_pct=20 ui_cur=1 ui_tot=1
+    : > "$fail_detail_file"
+    if [ "${PROGRESS_UI_MANAGED:-0}" != "1" ]; then
+        progress_ui_init
+        ui_cur=1
+        ui_tot=1
+    else
+        ui_cur="${PROGRESS_UI_BATCH_CUR:-1}"
+        ui_tot="${PROGRESS_UI_BATCH_TOTAL:-1}"
+    fi
 
     # 5. 编码与最多 3 轮确定性体积收敛
     for round in 0 1 2 3; do
+        case "$round" in
+            0) round_pct=20 ;;
+            1) round_pct=50 ;;
+            2) round_pct=75 ;;
+            3) round_pct=90 ;;
+        esac
+        progress_ui_render "$video_file" "正在作图" "$ui_cur" "$ui_tot" "$round_pct"
+
         if [ "$fmt" = "gif" ]; then
             case "$round" in
                 0)
@@ -7168,8 +8570,12 @@ generate_video_gif_grid() {
         if [ "$use_header" = "1" ]; then
             header_h=$(compute_compact_header_height "$cell_h" 84) || header_h="$cell_h"
             if [ "$header_rendered_key" != "${grid_total_w}x${header_h}" ]; then
-                if ! render_header_strip "$grid_total_w" "$temp_dir/header.png" "video" "$header_h" || [ ! -s "$temp_dir/header.png" ]; then
-                    color_echo "31" "✗ 渲染动图拼图顶部信息栏失败: $filename" >&2
+                if ! render_header_strip "$grid_total_w" "$temp_dir/header.png" "video" "$header_h" >/dev/null 2>"$temp_dir/ffmpeg.err" || [ ! -s "$temp_dir/header.png" ]; then
+                    LAST_TASK_ERROR="渲染动图拼图顶部信息栏失败"
+                    progress_ui_record_failure "$fail_detail_file" "$video_file" "$LAST_TASK_ERROR"
+                    if [ "${PROGRESS_UI_MANAGED:-0}" != "1" ]; then
+                        progress_ui_summary "动图拼图" 0 1 "$fail_detail_file"
+                    fi
                     remove_temp_path "$temp_dir"
                     return 1
                 fi
@@ -7190,14 +8596,6 @@ generate_video_gif_grid() {
                 stats_mode="diff"
                 dither="bayer"
                 dither_extra=":bayer_scale=3"
-            fi
-        fi
-
-        if [ "$round" -gt 0 ]; then
-            if [ "$fmt" = "gif" ]; then
-                echo "  [收敛第 ${round}/3 轮] 调整参数: 网格宽 ${grid_total_w}px, ${cur_fps}fps, ${colors}色 + bayer_scale=3..."
-            else
-                echo "  [收敛第 ${round}/3 轮] 调整参数: 网格宽 ${grid_total_w}px, ${cur_fps}fps, quality=${webp_q}..."
             fi
         fi
 
@@ -7274,17 +8672,22 @@ generate_video_gif_grid() {
             (CDPATH='' cd -- "$temp_dir" && \
                 ffmpeg -nostdin -loglevel error -y "${ff_inputs[@]}" \
                     -filter_complex "$fc" -map "[out]" -t "$eff_clip" \
-                    -loop 0 -an -sn -dn "attempt.gif" </dev/null) || enc_rc=$?
+                    -loop 0 -an -sn -dn "attempt.gif" </dev/null 2>"$temp_dir/ffmpeg.err") || enc_rc=$?
         else
             (CDPATH='' cd -- "$temp_dir" && \
                 ffmpeg -nostdin -loglevel error -y "${ff_inputs[@]}" \
                     -filter_complex "$fc" -map "[out]" -t "$eff_clip" \
-                    -c:v libwebp_anim -lossless 0 -quality "$webp_q" -compression_level 4 -loop 0 -an -sn -dn "attempt.webp" </dev/null) || enc_rc=$?
+                    -c:v libwebp_anim -lossless 0 -quality "$webp_q" -compression_level 4 -loop 0 -an -sn -dn "attempt.webp" </dev/null 2>"$temp_dir/ffmpeg.err") || enc_rc=$?
         fi
 
         if [ "$enc_rc" -ne 0 ] || [ ! -s "$temp_dir/attempt.${fmt}" ]; then
             if [ "$round" -eq 0 ]; then
-                color_echo "31" "✗ 动图拼图编码失败: $filename" >&2
+                ff_err_line=$(awk 'NF { line=$0 } END { print line }' "$temp_dir/ffmpeg.err" 2>/dev/null || true)
+                LAST_TASK_ERROR="动图拼图编码失败${ff_err_line:+: $ff_err_line}"
+                progress_ui_record_failure "$fail_detail_file" "$video_file" "$LAST_TASK_ERROR"
+                if [ "${PROGRESS_UI_MANAGED:-0}" != "1" ]; then
+                    progress_ui_summary "动图拼图" 0 1 "$fail_detail_file"
+                fi
                 remove_temp_path "$temp_dir"
                 return 1
             fi
@@ -7302,7 +8705,6 @@ generate_video_gif_grid() {
         fi
 
         if [ "$fmt" = "gif" ] && [ "$round" -eq 0 ] && [ "$has_gifsicle" = "1" ]; then
-            echo "  [gifsicle] 尝试 -O3 --lossy=80 压缩..."
             if (CDPATH='' cd -- "$temp_dir" && \
                 gifsicle -O3 --lossy=80 "attempt.gif" -o "opt.gif" </dev/null 2>/dev/null) && \
                 [ -s "$temp_dir/opt.gif" ]; then
@@ -7318,7 +8720,6 @@ generate_video_gif_grid() {
         fi
 
         if [ "$fmt" = "gif" ] && [ "$round" -eq 3 ] && [ "$has_gifsicle" = "1" ]; then
-            echo "  [gifsicle] 尝试 -O3 --lossy=100 最终压缩..."
             if (CDPATH='' cd -- "$temp_dir" && \
                 gifsicle -O3 --lossy=100 "attempt.gif" -o "opt.gif" </dev/null 2>/dev/null) && \
                 [ -s "$temp_dir/opt.gif" ]; then
@@ -7329,33 +8730,38 @@ generate_video_gif_grid() {
                 fi
             fi
         fi
-
-        if [ "$round" -eq 0 ] && (( best_size > target_bytes )); then
-            attempt_mb=$(LC_ALL=C awk -v s="$best_size" 'BEGIN { printf "%.2f", s / 1048576 }')
-            echo "  当前体积 ${attempt_mb}MB 超过上限 ${req_max_mb}MB，启动最多 3 轮自动收敛..."
-        fi
     done
 
     if [ ! -s "$temp_dir/best.${fmt}" ]; then
-        color_echo "31" "✗ 动图拼图生成失败（无有效输出）: $filename" >&2
+        LAST_TASK_ERROR="动图拼图生成失败（无有效输出）"
+        progress_ui_record_failure "$fail_detail_file" "$video_file" "$LAST_TASK_ERROR"
+        if [ "${PROGRESS_UI_MANAGED:-0}" != "1" ]; then
+            progress_ui_summary "动图拼图" 0 1 "$fail_detail_file"
+        fi
         remove_temp_path "$temp_dir"
         return 1
-    fi
-
-    if (( target_bytes > 0 )) && (( best_size > target_bytes )); then
-        best_mb=$(LC_ALL=C awk -v s="$best_size" 'BEGIN { printf "%.2f", s / 1048576 }')
-        color_echo "33" "⚠️ 经过 3 轮自动收敛后体积（${best_mb}MB）仍超过上限（${req_max_mb}MB），已保留体积最小版本"
     fi
 
     if ! atomic_publish_file "$temp_dir/best.${fmt}" "$output_path"; then
-        color_echo "31" "✗ 保存动图拼图失败: $output_path" >&2
+        LAST_TASK_ERROR="保存动图拼图失败: $output_path"
+        progress_ui_record_failure "$fail_detail_file" "$video_file" "$LAST_TASK_ERROR"
+        if [ "${PROGRESS_UI_MANAGED:-0}" != "1" ]; then
+            progress_ui_summary "动图拼图" 0 1 "$fail_detail_file"
+        fi
         remove_temp_path "$temp_dir"
         return 1
     fi
 
+    progress_ui_render "$video_file" "正在作图" "$ui_cur" "$ui_tot" 100
     remove_temp_path "$temp_dir"
     best_mb=$(LC_ALL=C awk -v s="$best_size" 'BEGIN { printf "%.2f", s / 1048576 }')
-    color_echo "32" "✓ 已生成 ${rows}×${cols} 动图拼图（${best_mb}MB）: $output_path"
+    local grid_hint="输出文件: ${output_path} (${best_mb}MB)"
+    if (( target_bytes > 0 )) && (( best_size > target_bytes )); then
+        grid_hint="${grid_hint}（注: 经 3 轮收敛后仍超上限 ${req_max_mb}MB，已保留最小版本）"
+    fi
+    if [ "${PROGRESS_UI_MANAGED:-0}" != "1" ]; then
+        progress_ui_summary "动图拼图" 1 0 "" "$grid_hint"
+    fi
     return 0
 }
 
@@ -7424,6 +8830,7 @@ run_gif_grid_batch() {
         relative_path="$THUMB_RELATIVE_PATH"
         output_path="${THUMBS_DIR}/gif/grid/${relative_path}_${rows}x${cols}_anim.${fmt}"
         THUMB_FONT_FAILED="0"
+        PROGRESS_UI_SUMMARY_SHOWN="0"
         rc=0
         generate_video_gif_grid \
             "$target_vid" \
@@ -7434,8 +8841,10 @@ run_gif_grid_batch() {
             "${CLI_GIF_FPS:-$DEFAULT_GIF_GRID_FPS}" \
             "${CLI_GIF_WIDTH:-$DEFAULT_GIF_GRID_WIDTH}" \
             "${GIF_MAX_MB:-$DEFAULT_GIF_GRID_MAX_MB}" || rc=$?
-        show_separator
-        pause_and_continue
+        if [ "${PROGRESS_UI_SUMMARY_SHOWN:-0}" != "1" ]; then
+            show_separator
+            pause_and_continue
+        fi
         return "$rc"
     fi
 
@@ -7510,13 +8919,20 @@ run_gif_grid_batch() {
         return 1
     }
 
+    local fail_detail_file=""
+    fail_detail_file=$(mktemp) || return 1
+    register_temp_path "$fail_detail_file" || { rm -f -- "$fail_detail_file"; return 1; }
+
+    local prev_managed="${PROGRESS_UI_MANAGED:-0}"
+    local prev_suppress="${PROGRESS_UI_SUPPRESS_LOGS:-0}"
+    PROGRESS_UI_MANAGED="1"
+    PROGRESS_UI_SUPPRESS_LOGS="1"
+    progress_ui_init
     for video in "${video_files[@]}"; do
         current=$((current + 1))
-        safe_vid=$(safe_path "$video")
-        filename=$(basename -- "$safe_vid")
-        progress_percent=$((current * 100 / total_videos))
-        printf '[%d/%d] (%d%%) 正在处理: %s\n' \
-            "$current" "$total_videos" "$progress_percent" "$filename"
+        PROGRESS_UI_BATCH_CUR="$current"
+        PROGRESS_UI_BATCH_TOTAL="$total_videos"
+        progress_ui_render "$video" "正在作图" "$current" "$total_videos" 5
 
         set_thumbnail_relative_path "$video"
         relative_path="$THUMB_RELATIVE_PATH"
@@ -7535,10 +8951,17 @@ run_gif_grid_batch() {
         if [ "$rc" -eq 0 ]; then
             generated=$((generated + 1))
             remove_thumbnail_marker "anim_grid" "$video"
+            progress_ui_render "$video" "正在作图" "$current" "$total_videos" 100
         else
             failed=$((failed + 1))
+            progress_ui_record_failure "$fail_detail_file" "$video" "${LAST_TASK_ERROR:-动图拼图生成失败}"
         fi
     done
+
+    PROGRESS_UI_MANAGED="$prev_managed"
+    PROGRESS_UI_SUPPRESS_LOGS="$prev_suppress"
+    PROGRESS_UI_BATCH_CUR="0"
+    PROGRESS_UI_BATCH_TOTAL="0"
 
     if ! has_pending_thumbnail_markers "$THUMB_MARKER_DIR/anim_grid"; then
         rm -rf -- "$THUMB_MARKER_DIR/anim_grid"
@@ -7549,25 +8972,18 @@ run_gif_grid_batch() {
         fi
     fi
 
-    show_separator
+    local batch_hint=""
+    [ "$generated" -gt 0 ] && batch_hint="输出目录: $THUMBS_DIR/gif/grid"
+    progress_ui_summary "动图拼图" "$generated" "$failed" "$fail_detail_file" "$batch_hint"
+    remove_temp_path "$fail_detail_file"
+
     if (( failed > 0 )); then
-        color_echo "31" "✗ 动图拼图生成结束：成功 $generated 个，失败 $failed 个"
-        if has_pending_thumbnail_markers "$THUMB_MARKER_DIR/anim_grid"; then
-            echo "未完成的标识文件位于: $THUMB_MARKER_DIR/anim_grid"
-        fi
-        show_separator
-        pause_and_continue
         return 1
     fi
-
-    color_echo "32" "✓ 全部动图拼图已生成完毕（共 $generated 个）"
-    echo "输出目录: $THUMBS_DIR/gif/grid"
-    show_separator
-    pause_and_continue
     return 0
 }
 
-# 交互式动图制作子菜单（快捷功能第 2 项）
+# 交互式动图制作子菜单（方案 B 主菜单 [4]）
 generate_animated_media_menu() {
     local sub_choice="" target_vid="" start_in="" mode_in="" end_in="" dur_in=""
     local fmt_in="" fps_in="" width_in="" mb_in="" grid_in="" clip_in="" lower_grid=""
@@ -7576,18 +8992,20 @@ generate_animated_media_menu() {
     while true; do
         clear_screen
         analyze_source_path || true
-        echo "====== 制作视频动图 ======"
+        show_separator
+        printf '  制作视频动图\n'
+        show_separator
         echo "当前任务路径: ${SRC_DIR:-未设置} [$(format_source_kind)]"
         echo "当前默认配置: 格式=${GIF_FORMAT} | 上限=$([ "$GIF_MAX_MB" = "0" ] && printf '不限制' || printf '%sMB' "$GIF_MAX_MB") | 拼图=${GIF_GRID_SPEC} (${GIF_CLIP_SEC}s/格)"
-        show_separator
-        echo "1. 制作单段精彩动图"
-        echo "2. 制作 4×4 动图拼图（单个视频）"
-        echo "3. 批量制作目录 4×4 动图拼图"
-        echo "4. 动图默认参数设置"
-        echo "0. 返回快捷功能菜单"
+        show_thin_separator
+        echo "  1. 制作单段精彩动图"
+        echo "  2. 制作 4x4 动图拼图（单个视频）"
+        echo "  3. 批量制作目录 4x4 动图拼图"
+        echo "  4. 动图默认参数设置"
+        echo "  0. 返回主菜单"
         show_separator
 
-        if ! IFS= read -rp "请选择动图功能: " sub_choice; then
+        if ! IFS= read -rp "请选择动图功能 [0-4]: " sub_choice; then
             printf '\n'
             return 0
         fi
@@ -7664,9 +9082,12 @@ generate_animated_media_menu() {
                 [ -n "$mb_in" ] || mb_in="$GIF_MAX_MB"
 
                 THUMB_FONT_FAILED="0"
+                PROGRESS_UI_SUMMARY_SHOWN="0"
                 generate_single_gif "$target_vid" "$start_in" "$end_in" "$dur_in" "$fmt_in" "$fps_in" "$width_in" "$mb_in" || true
-                show_separator
-                pause_and_continue
+                if [ "${PROGRESS_UI_SUMMARY_SHOWN:-0}" != "1" ]; then
+                    show_separator
+                    pause_and_continue
+                fi
                 ;;
             2)
                 if ! command -v ffmpeg &>/dev/null || ! command -v ffprobe &>/dev/null; then
@@ -7746,9 +9167,12 @@ generate_animated_media_menu() {
                 relative_path="$THUMB_RELATIVE_PATH"
                 output_path="${THUMBS_DIR}/gif/grid/${relative_path}_${rows}x${cols}_anim.${fmt}"
                 THUMB_FONT_FAILED="0"
+                PROGRESS_UI_SUMMARY_SHOWN="0"
                 generate_video_gif_grid "$target_vid" "$output_path" "$lower_grid" "$clip_in" "$fmt" "$fps_in" "$width_in" "$mb_in" || true
-                show_separator
-                pause_and_continue
+                if [ "${PROGRESS_UI_SUMMARY_SHOWN:-0}" != "1" ]; then
+                    show_separator
+                    pause_and_continue
+                fi
                 ;;
             3)
                 run_gif_grid_batch || true
@@ -8527,7 +9951,7 @@ check_update() {
             elif [ "$INSTALL_STATUS_SYSTEM_STATE" = "foreign" ]; then
                 color_echo "33" "⚠️ 检测到系统目录存在第三方同名文件（已安全忽略，不会覆盖）: $INSTALL_STATUS_SYSTEM_PATH"
             fi
-            echo "如需持久化到本机，请返回主菜单按 [5] 安装 seeder 命令（或启动时附加 --install）。"
+            echo "如需持久化到本机，请返回主菜单按 [12] 安装 seeder 命令（或启动时附加 --install）。"
             show_separator
             pause_and_continue
             return 0
@@ -9003,7 +10427,8 @@ is_seeder_script_file() {
 # 探测命令在用户级、系统级及当前 PATH 中的安装状态
 detect_install_status() {
     local cmd_name="${1:-seeder}"
-    local user_dir="" user_path="" sys_path="/usr/local/bin/${cmd_name}"
+    local sys_dir="${2:-/usr/local/bin}"
+    local user_dir="" user_path="" sys_path="${sys_dir%/}/${cmd_name}"
     local link_dest=""
 
     INSTALL_STATUS_USER_PATH=""
@@ -9048,77 +10473,220 @@ detect_install_status() {
 
     INSTALL_STATUS_CMD_PATH=$(command -v -- "$cmd_name" 2>/dev/null || true)
 
+    local user_desc="" sys_desc=""
     if [ "$INSTALL_STATUS_USER_STATE" = "copy" ]; then
-        INSTALL_STATUS_SUMMARY="已用户级安装（复制）: $INSTALL_STATUS_USER_PATH"
+        user_desc="用户级（复制）: $INSTALL_STATUS_USER_PATH"
     elif [ "$INSTALL_STATUS_USER_STATE" = "symlink" ]; then
         link_dest=$(readlink "$INSTALL_STATUS_USER_PATH" 2>/dev/null || printf '?')
-        INSTALL_STATUS_SUMMARY="已用户级安装（软链 -> $link_dest）: $INSTALL_STATUS_USER_PATH"
-    elif [ "$INSTALL_STATUS_SYSTEM_STATE" = "copy" ]; then
-        INSTALL_STATUS_SUMMARY="已系统级安装（复制）: $INSTALL_STATUS_SYSTEM_PATH"
+        user_desc="用户级（软链 -> $link_dest）: $INSTALL_STATUS_USER_PATH"
+    elif [ "$INSTALL_STATUS_USER_STATE" = "foreign" ]; then
+        user_desc="用户级冲突（第三方文件）: $INSTALL_STATUS_USER_PATH"
+    fi
+
+    if [ "$INSTALL_STATUS_SYSTEM_STATE" = "copy" ]; then
+        sys_desc="系统级（复制）: $INSTALL_STATUS_SYSTEM_PATH"
     elif [ "$INSTALL_STATUS_SYSTEM_STATE" = "symlink" ]; then
         link_dest=$(readlink "$INSTALL_STATUS_SYSTEM_PATH" 2>/dev/null || printf '?')
-        INSTALL_STATUS_SUMMARY="已系统级安装（软链 -> $link_dest）: $INSTALL_STATUS_SYSTEM_PATH"
-    elif [ "$INSTALL_STATUS_USER_STATE" = "foreign" ]; then
-        INSTALL_STATUS_SUMMARY="用户目录存在第三方同名文件: $INSTALL_STATUS_USER_PATH"
+        sys_desc="系统级（软链 -> $link_dest）: $INSTALL_STATUS_SYSTEM_PATH"
     elif [ "$INSTALL_STATUS_SYSTEM_STATE" = "foreign" ]; then
-        INSTALL_STATUS_SUMMARY="系统目录存在第三方同名文件: $INSTALL_STATUS_SYSTEM_PATH"
+        sys_desc="系统级冲突（第三方文件）: $INSTALL_STATUS_SYSTEM_PATH"
+    fi
+
+    if [ -n "$user_desc" ] && [ -n "$sys_desc" ]; then
+        INSTALL_STATUS_SUMMARY="已同时检测到多处安装 -> ${user_desc} | ${sys_desc}"
+    elif [ -n "$user_desc" ]; then
+        if [ "$INSTALL_STATUS_USER_STATE" = "foreign" ]; then
+            INSTALL_STATUS_SUMMARY="用户目录存在第三方同名文件: $INSTALL_STATUS_USER_PATH"
+        else
+            INSTALL_STATUS_SUMMARY="已${user_desc}"
+        fi
+    elif [ -n "$sys_desc" ]; then
+        if [ "$INSTALL_STATUS_SYSTEM_STATE" = "foreign" ]; then
+            INSTALL_STATUS_SUMMARY="系统目录存在第三方同名文件: $INSTALL_STATUS_SYSTEM_PATH"
+        else
+            INSTALL_STATUS_SUMMARY="已${sys_desc}"
+        fi
     else
         INSTALL_STATUS_SUMMARY="未安装"
     fi
     return 0
 }
 
-# 解析本机首个已安装的真实 Seeder Improved 命令路径（优先用户级，其次系统级；严格忽略第三方同名 foreign）
+# 解析本机已安装的真实 Seeder Improved 命令路径（优先返回命中 $PATH 的真实安装，严格忽略第三方同名 foreign）
 resolve_installed_seeder_target() {
     local cmd_name="${1:-seeder}"
+    local user_ok=0 sys_ok=0 user_in_path=0 sys_in_path=0
 
     detect_install_status "$cmd_name" || return 1
 
-    if [ "$INSTALL_STATUS_USER_STATE" = "copy" ] || [ "$INSTALL_STATUS_USER_STATE" = "symlink" ]; then
-        if [ -n "$INSTALL_STATUS_USER_PATH" ]; then
-            printf '%s\n' "$INSTALL_STATUS_USER_PATH"
-            return 0
-        fi
+    if [ -n "${INSTALL_STATUS_CMD_PATH:-}" ] && is_seeder_script_file "$INSTALL_STATUS_CMD_PATH"; then
+        printf '%s\n' "$INSTALL_STATUS_CMD_PATH"
+        return 0
     fi
 
+    if [ "$INSTALL_STATUS_USER_STATE" = "copy" ] || [ "$INSTALL_STATUS_USER_STATE" = "symlink" ]; then
+        [ -n "$INSTALL_STATUS_USER_PATH" ] && user_ok=1
+    fi
     if [ "$INSTALL_STATUS_SYSTEM_STATE" = "copy" ] || [ "$INSTALL_STATUS_SYSTEM_STATE" = "symlink" ]; then
-        if [ -n "$INSTALL_STATUS_SYSTEM_PATH" ]; then
-            printf '%s\n' "$INSTALL_STATUS_SYSTEM_PATH"
-            return 0
-        fi
+        [ -n "$INSTALL_STATUS_SYSTEM_PATH" ] && sys_ok=1
+    fi
+
+    if [ "$user_ok" = "1" ] && is_dir_in_path "$(dirname -- "$INSTALL_STATUS_USER_PATH")"; then
+        user_in_path=1
+    fi
+    if [ "$sys_ok" = "1" ] && is_dir_in_path "$(dirname -- "$INSTALL_STATUS_SYSTEM_PATH")"; then
+        sys_in_path=1
+    fi
+
+    if [ "$user_ok" = "1" ] && [ "$user_in_path" = "1" ]; then
+        printf '%s\n' "$INSTALL_STATUS_USER_PATH"
+        return 0
+    fi
+    if [ "$sys_ok" = "1" ] && [ "$sys_in_path" = "1" ]; then
+        printf '%s\n' "$INSTALL_STATUS_SYSTEM_PATH"
+        return 0
+    fi
+    if [ "$user_ok" = "1" ]; then
+        printf '%s\n' "$INSTALL_STATUS_USER_PATH"
+        return 0
+    fi
+    if [ "$sys_ok" = "1" ]; then
+        printf '%s\n' "$INSTALL_STATUS_SYSTEM_PATH"
+        return 0
     fi
 
     return 1
 }
 
-# 检测安装目录是否位于 PATH 中，未包含时按当前 Shell 输出手动配置指引（严禁修改用户 rc 文件）
+# 按当前 Shell 解析对应的配置文件路径与待追加 PATH 行
+resolve_shell_rc_file() {
+    local install_dir="$1"
+    local shell_name="${SHELL##*/}"
+    local home_dir="${HOME:-}"
+    local uname_s=""
+
+    SHELL_RC_FILE=""
+    SHELL_RC_LINE=""
+    SHELL_RC_KIND="posix"
+
+    [ -n "$home_dir" ] || return 1
+    home_dir="${home_dir%/}"
+    uname_s=$(to_lower "$(uname -s 2>/dev/null || printf 'linux')")
+
+    case "$shell_name" in
+        zsh)
+            SHELL_RC_FILE="${home_dir}/.zshrc"
+            SHELL_RC_LINE="export PATH=\"${install_dir}:\$PATH\" # Added by SeederImproved"
+            ;;
+        bash)
+            if [ "$uname_s" = "darwin" ]; then
+                SHELL_RC_FILE="${home_dir}/.bash_profile"
+            else
+                SHELL_RC_FILE="${home_dir}/.bashrc"
+            fi
+            SHELL_RC_LINE="export PATH=\"${install_dir}:\$PATH\" # Added by SeederImproved"
+            ;;
+        fish)
+            SHELL_RC_KIND="fish"
+            SHELL_RC_FILE="${home_dir}/.config/fish/config.fish"
+            SHELL_RC_LINE="fish_add_path \"${install_dir}\" # Added by SeederImproved"
+            ;;
+        *)
+            SHELL_RC_FILE="${home_dir}/.profile"
+            SHELL_RC_LINE="export PATH=\"${install_dir}:\$PATH\" # Added by SeederImproved"
+            ;;
+    esac
+    return 0
+}
+
+# 交互模式下经用户明确确认后，幂等、安全地将安装目录追加写入 Shell 配置文件（CLI 非交互严格只读）
+offer_add_dir_to_shell_rc() {
+    local install_dir="$1"
+    local cmd_name="${2:-seeder}"
+    local safe_rc="" real_rc="" rc_parent="" rc_choice="" parsed_rc="" last_char=""
+
+    [ -n "$install_dir" ] || return 0
+    is_dir_in_path "$install_dir" && return 0
+    [ "${INTERACTIVE_MODE:-0}" = "1" ] && [ "${AUTO_YES:-0}" != "1" ] || return 0
+
+    if is_root_user && [ -n "${HOME:-}" ] && [ "$install_dir" = "${HOME%/}/.local/bin" ]; then
+        color_echo "33" "提示: 当前为 root 账号，推荐改用系统级安装 (/usr/local/bin/${cmd_name})，无需手动修改 PATH。"
+    fi
+
+    resolve_shell_rc_file "$install_dir" || return 0
+    safe_rc=$(safe_path "$SHELL_RC_FILE")
+
+    if [ -d "$safe_rc" ] && [ ! -L "$safe_rc" ]; then
+        color_echo "33" "⚠️ 目标配置路径为目录，已跳过写入: $SHELL_RC_FILE"
+        return 1
+    fi
+    if [ -L "$safe_rc" ]; then
+        if ! real_rc=$(canonicalize_path "$safe_rc" 2>/dev/null) || [ ! -f "$real_rc" ] || ! get_owned_path_mode "$real_rc" >/dev/null 2>&1; then
+            color_echo "33" "⚠️ 检测到 $SHELL_RC_FILE 为异常符号链接（悬空、非常规文件或非本人所有），已跳过自动写入"
+            return 1
+        fi
+    fi
+
+    if [ -f "$safe_rc" ] && [ -r "$safe_rc" ]; then
+        if grep -F -- "$SHELL_RC_LINE" "$safe_rc" >/dev/null 2>&1 || \
+            (grep -F -- "$install_dir" "$safe_rc" 2>/dev/null | grep -E '(PATH|fish_add_path|# Added by SeederImproved)' >/dev/null 2>&1); then
+            color_echo "32" "✓ 检测到 $SHELL_RC_FILE 已包含目录 $install_dir 的 PATH 配置，无需重复写入"
+            echo "  退出后请执行 source \"$SHELL_RC_FILE\" 或新开终端即可直接输入 \"$cmd_name\""
+            return 0
+        fi
+    fi
+
+    echo ""
+    echo "是否自动将安装目录追加写入您的 Shell 配置文件？"
+    echo "  目标文件: $SHELL_RC_FILE"
+    echo "  追加内容: $SHELL_RC_LINE"
+    if ! IFS= read -rp "确认追加写入上述配置文件？(y/n，默认n): " rc_choice; then
+        printf '\n'
+        return 0
+    fi
+    if ! parsed_rc=$(parse_yes_no "$rc_choice" "n") || [ "$parsed_rc" != "y" ]; then
+        echo "已取消写入，您可以按上方提示随时手动配置。"
+        return 0
+    fi
+
+    rc_parent=$(dirname -- "$SHELL_RC_FILE")
+    if [ ! -d "$rc_parent" ]; then
+        if ! mkdir -p -- "$rc_parent" 2>/dev/null; then
+            color_echo "31" "✗ 无法创建配置目录: $rc_parent" >&2
+            return 1
+        fi
+    fi
+    if [ -e "$safe_rc" ] && [ ! -w "$safe_rc" ]; then
+        color_echo "31" "✗ 配置文件不可写: $SHELL_RC_FILE" >&2
+        return 1
+    fi
+
+    if [ -s "$safe_rc" ]; then
+        last_char=$(tail -c 1 "$safe_rc" 2>/dev/null || true)
+        if [ -n "$last_char" ]; then
+            printf '\n' >> "$safe_rc" || { color_echo "31" "✗ 写入配置文件失败: $SHELL_RC_FILE" >&2; return 1; }
+        fi
+    fi
+    if ! printf '%s\n' "$SHELL_RC_LINE" >> "$safe_rc"; then
+        color_echo "31" "✗ 写入配置文件失败: $SHELL_RC_FILE" >&2
+        return 1
+    fi
+
+    color_echo "32" "✓ 已将 PATH 配置追加写入: $SHELL_RC_FILE"
+    echo "注意: 子进程无法直接改写外层终端当前的 PATH，退出后请执行:"
+    echo "  source \"$SHELL_RC_FILE\"  （或重新打开终端后再输入 \"$cmd_name\"）"
+    return 0
+}
+
+# 检测安装目录是否位于 PATH 中，未包含时按当前 Shell 输出手动配置指引（只读不改文件）
 print_path_setup_hint() {
     local install_dir="$1"
     local cmd_name="${2:-seeder}"
-    local norm_install_dir="" entry="" norm_entry="" in_path=0 shell_name=""
-    local -a path_entries=()
+    local shell_name=""
 
     [ -n "$install_dir" ] || return 0
-    norm_install_dir=$(normalize_path "$(safe_path "$install_dir")" 2>/dev/null) || norm_install_dir="${install_dir%/}"
 
-    case ":${PATH:-}:" in
-        *":${install_dir}:"*|*":${norm_install_dir}:"*)
-            in_path=1
-            ;;
-    esac
-    if [ "$in_path" = "0" ]; then
-        IFS=':' read -ra path_entries <<< "${PATH:-}"
-        for entry in "${path_entries[@]}"; do
-            [ -n "$entry" ] || continue
-            norm_entry=$(normalize_path "$(safe_path "$entry")" 2>/dev/null) || norm_entry="${entry%/}"
-            if [ "$norm_entry" = "$norm_install_dir" ]; then
-                in_path=1
-                break
-            fi
-        done
-    fi
-
-    if [ "$in_path" = "1" ]; then
+    if is_dir_in_path "$install_dir"; then
         color_echo "32" "✓ 目录 $install_dir 已在 PATH 中，现在可在任意目录直接运行: $cmd_name"
         return 0
     fi
@@ -9127,27 +10695,29 @@ print_path_setup_hint() {
     color_echo "33" "⚠️ 目录 $install_dir 尚未加入您的 PATH 环境变量"
     case "$shell_name" in
         bash)
-            echo "请将以下配置手动添加到 ~/.bashrc（macOS 登录 Shell 可添加至 ~/.bash_profile）:"
+            echo "请将以下配置添加到 ~/.bashrc（macOS 登录 Shell 可添加至 ~/.bash_profile）:"
             echo "  export PATH=\"${install_dir}:\$PATH\""
             echo "执行以下命令立即生效:"
             echo "  source ~/.bashrc"
             ;;
         zsh)
-            echo "请将以下配置手动添加到 ~/.zshrc:"
+            echo "请将以下配置添加到 ~/.zshrc:"
             echo "  export PATH=\"${install_dir}:\$PATH\""
             echo "执行以下命令立即生效:"
             echo "  source ~/.zshrc"
             ;;
         fish)
-            echo "请在 fish 中手动运行以下命令（将自动持久化到 fish_user_paths）:"
+            echo "请在 fish 中运行以下命令（将自动持久化到 fish_user_paths）:"
             echo "  fish_add_path \"${install_dir}\""
             ;;
         *)
-            echo "请将以下配置手动添加到 ~/.profile（或当前 Shell 配置文件）:"
+            echo "请将以下配置添加到 ~/.profile（或当前 Shell 配置文件）:"
             echo "  export PATH=\"${install_dir}:\$PATH\""
             ;;
     esac
-    echo "（出于安全原则，脚本不会自动修改您的 Shell 配置文件）"
+    if [ "${INTERACTIVE_MODE:-0}" != "1" ]; then
+        echo "（非交互模式下不会修改您的 Shell 配置文件）"
+    fi
     return 0
 }
 
@@ -9295,6 +10865,7 @@ install_command() {
         remove_temp_path "$tmp_link"
     fi
 
+    LAST_INSTALLED_TARGET_PATH="$target_path"
     color_echo "32" "✓ 全局命令安装成功: $target_path"
     if [ "$mode" = "symlink" ]; then
         echo "安装模式: 软链模式（$target_path -> $src_script）"
@@ -9302,7 +10873,11 @@ install_command() {
         echo "安装模式: 复制模式（0755，独立副本，原下载脚本移动或删除不影响运行）"
     fi
     if [ "$SEEDER_LAUNCH_MODE" = "ephemeral" ]; then
-        color_echo "32" "✓ 退出当前会话后，可在任意目录直接输入 \"${cmd_name}\" 启动"
+        if is_dir_in_path "$install_dir"; then
+            color_echo "32" "✓ 目录已在 PATH 中，退出当前会话后可在任意目录直接输入 \"${cmd_name}\" 启动"
+        else
+            color_echo "33" "提示: 目录 $install_dir 暂不在当前 PATH 中，完成下方 PATH 配置后即可直接输入 \"${cmd_name}\" 启动"
+        fi
     fi
     echo "脚本版本: v$SCRIPT_VERSION"
     cfg_dir=$(config_dir_path 2>/dev/null || printf '未定义')
@@ -9311,6 +10886,9 @@ install_command() {
     echo "缓存与字体目录  : $cache_dir"
     echo ""
     print_path_setup_hint "$install_dir" "$cmd_name"
+    if ! is_dir_in_path "$install_dir" && [ "${INTERACTIVE_MODE:-0}" = "1" ]; then
+        offer_add_dir_to_shell_rc "$install_dir" "$cmd_name" || true
+    fi
     return 0
 }
 
@@ -9418,70 +10996,186 @@ uninstall_command() {
     return 0
 }
 
-# 交互式安装/卸载管理子菜单（主菜单第 5 项 / 设置菜单第 6 项）
+# 在线临时启动模式下安装成功后，交互询问是否立即切换运行本地已安装的 seeder
+offer_switch_after_ephemeral_install() {
+    local target_path="$1"
+    local switch_in="" parsed_switch=""
+
+    [ "$SEEDER_LAUNCH_MODE" = "ephemeral" ] || return 0
+    is_tty_interactive || return 0
+    [ "${AUTO_YES:-0}" != "1" ] || return 0
+    [ -n "$target_path" ] && [ -f "$(safe_path "$target_path")" ] && [ -x "$(safe_path "$target_path")" ] || return 0
+
+    echo ""
+    if ! IFS= read -rp "是否立即切换运行本地已安装的 seeder (${target_path})？(Y/n，默认y): " switch_in; then
+        printf '\n'
+        return 0
+    fi
+    if parsed_switch=$(parse_yes_no "$switch_in" "y") && [ "$parsed_switch" = "y" ]; then
+        switch_to_installed_seeder "$target_path" || return 1
+    fi
+    return 0
+}
+
+# 交互式安装/卸载管理子菜单（方案 B 主菜单 [12]；智能感知 root/非 root 与临时启动模式）
 manage_command_install_menu() {
-    local choice="" launch_badge=""
+    local choice="" launch_badge="" root_mode=0 installed_target="" install_ok=0
     while true; do
         clear_screen
         detect_install_status "seeder"
         launch_badge=$(format_launch_mode_badge)
-        echo "====== 全局命令安装/卸载管理 (seeder) ======"
+        root_mode=0
+        is_root_user && root_mode=1
+        installed_target=""
+        if [ "$SEEDER_LAUNCH_MODE" = "ephemeral" ]; then
+            installed_target=$(resolve_installed_seeder_target "seeder" 2>/dev/null || true)
+        fi
+
+        show_separator
+        printf '  全局命令安装/卸载管理 (seeder)\n'
+        show_separator
         echo "当前启动模式: $launch_badge"
         echo "当前真实脚本: $SCRIPT_REAL_PATH"
         echo "命令安装状态: $INSTALL_STATUS_SUMMARY"
         echo "PATH 探测结果: $([ -n "$INSTALL_STATUS_CMD_PATH" ] && printf '%s' "$INSTALL_STATUS_CMD_PATH" || printf '未在 PATH 中找到 seeder')"
-        show_separator
+        show_thin_separator
+
         if [ "$SEEDER_LAUNCH_MODE" = "ephemeral" ]; then
-            color_echo "33" "提示: 当前为在线临时启动，临时文件退出即毁，仅支持复制模式（选项 1/3），软链模式已禁用"
-            echo "1. 用户级安装（复制模式，默认推荐：~/.local/bin/seeder）"
-            echo "2. 用户级安装（软链模式）[临时启动已禁用]"
-            echo "3. 系统级安装（复制模式：/usr/local/bin/seeder，需写权限）"
-            echo "4. 系统级安装（软链模式）[临时启动已禁用]"
+            color_echo "33" "提示: 当前为在线临时启动，临时文件退出即毁，已隐藏软链模式，仅提供独立复制安装"
+            if [ "$root_mode" = "1" ]; then
+                echo "  1. 系统级安装（复制模式: /usr/local/bin/seeder）[默认推荐: root 无需 sudo 且在 PATH 中]"
+                echo "  2. 用户级安装（复制模式: ~/.local/bin/seeder）[注意: root 默认 PATH 通常不含 ~/.local/bin]"
+            else
+                echo "  1. 用户级安装（复制模式: ~/.local/bin/seeder）[默认推荐]"
+                echo "  2. 系统级安装（复制模式: /usr/local/bin/seeder，需写权限）"
+            fi
+            echo "  3. 卸载用户级 seeder 命令（保留配置与 Logo）"
+            echo "  4. 卸载系统级 seeder 命令（保留配置与 Logo）"
+            if [ -n "$installed_target" ]; then
+                echo "  5. 立即切换运行本地已安装的 seeder (${installed_target})"
+            fi
+            echo "  0. 返回主菜单"
+            show_separator
+            if ! IFS= read -rp "请选择操作: " choice; then
+                printf '\n'
+                break
+            fi
+            install_ok=0
+            LAST_INSTALLED_TARGET_PATH=""
+            case "$choice" in
+                1)
+                    if [ "$root_mode" = "1" ]; then
+                        install_command "system" "copy" "" "seeder" && install_ok=1
+                    else
+                        install_command "user" "copy" "" "seeder" && install_ok=1
+                    fi
+                    if [ "$install_ok" = "1" ] && [ -n "$LAST_INSTALLED_TARGET_PATH" ]; then
+                        offer_switch_after_ephemeral_install "$LAST_INSTALLED_TARGET_PATH" || true
+                    fi
+                    pause_and_continue
+                    ;;
+                2)
+                    if [ "$root_mode" = "1" ]; then
+                        install_command "user" "copy" "" "seeder" && install_ok=1
+                    else
+                        install_command "system" "copy" "" "seeder" && install_ok=1
+                    fi
+                    if [ "$install_ok" = "1" ] && [ -n "$LAST_INSTALLED_TARGET_PATH" ]; then
+                        offer_switch_after_ephemeral_install "$LAST_INSTALLED_TARGET_PATH" || true
+                    fi
+                    pause_and_continue
+                    ;;
+                3)
+                    uninstall_command "user" "" "seeder" "0" || true
+                    pause_and_continue
+                    ;;
+                4)
+                    uninstall_command "system" "" "seeder" "0" || true
+                    pause_and_continue
+                    ;;
+                5)
+                    if [ -n "$installed_target" ]; then
+                        switch_to_installed_seeder "$installed_target" || true
+                        pause_and_continue
+                    else
+                        echo "无效选择，请重新输入"
+                        pause_and_continue
+                    fi
+                    ;;
+                0) break ;;
+                *)
+                    echo "无效选择，请重新输入"
+                    pause_and_continue
+                    ;;
+            esac
         else
-            echo "1. 用户级安装（复制模式，默认推荐：~/.local/bin/seeder）"
-            echo "2. 用户级安装（软链模式，适合仓库开发：~/.local/bin/seeder）"
-            echo "3. 系统级安装（复制模式：/usr/local/bin/seeder，需写权限）"
-            echo "4. 系统级安装（软链模式：/usr/local/bin/seeder，需写权限）"
+            if [ "$root_mode" = "1" ]; then
+                echo "  1. 系统级安装（复制模式: /usr/local/bin/seeder）[默认推荐: root 无需 sudo 且在 PATH 中]"
+                echo "  2. 系统级安装（软链模式: /usr/local/bin/seeder）"
+                echo "  3. 用户级安装（复制模式: ~/.local/bin/seeder）[注意: root 默认 PATH 通常不含 ~/.local/bin]"
+                echo "  4. 用户级安装（软链模式，适合仓库开发: ~/.local/bin/seeder）"
+            else
+                echo "  1. 用户级安装（复制模式: ~/.local/bin/seeder）[默认推荐]"
+                echo "  2. 用户级安装（软链模式，适合仓库开发: ~/.local/bin/seeder）"
+                echo "  3. 系统级安装（复制模式: /usr/local/bin/seeder，需写权限）"
+                echo "  4. 系统级安装（软链模式: /usr/local/bin/seeder，需写权限）"
+            fi
+            echo "  5. 卸载用户级 seeder 命令（保留配置与 Logo）"
+            echo "  6. 卸载系统级 seeder 命令（保留配置与 Logo）"
+            echo "  0. 返回主菜单"
+            show_separator
+            if ! IFS= read -rp "请选择操作: " choice; then
+                printf '\n'
+                break
+            fi
+            case "$choice" in
+                1)
+                    if [ "$root_mode" = "1" ]; then
+                        install_command "system" "copy" "" "seeder" || true
+                    else
+                        install_command "user" "copy" "" "seeder" || true
+                    fi
+                    pause_and_continue
+                    ;;
+                2)
+                    if [ "$root_mode" = "1" ]; then
+                        install_command "system" "symlink" "" "seeder" || true
+                    else
+                        install_command "user" "symlink" "" "seeder" || true
+                    fi
+                    pause_and_continue
+                    ;;
+                3)
+                    if [ "$root_mode" = "1" ]; then
+                        install_command "user" "copy" "" "seeder" || true
+                    else
+                        install_command "system" "copy" "" "seeder" || true
+                    fi
+                    pause_and_continue
+                    ;;
+                4)
+                    if [ "$root_mode" = "1" ]; then
+                        install_command "user" "symlink" "" "seeder" || true
+                    else
+                        install_command "system" "symlink" "" "seeder" || true
+                    fi
+                    pause_and_continue
+                    ;;
+                5)
+                    uninstall_command "user" "" "seeder" "0" || true
+                    pause_and_continue
+                    ;;
+                6)
+                    uninstall_command "system" "" "seeder" "0" || true
+                    pause_and_continue
+                    ;;
+                0) break ;;
+                *)
+                    echo "无效选择，请重新输入"
+                    pause_and_continue
+                    ;;
+            esac
         fi
-        echo "5. 卸载用户级 seeder 命令（保留配置与 Logo）"
-        echo "6. 卸载系统级 seeder 命令（保留配置与 Logo）"
-        echo "0. 返回上级菜单"
-        show_separator
-        if ! IFS= read -rp "请选择操作: " choice; then
-            printf '\n'
-            break
-        fi
-        case "$choice" in
-            1)
-                install_command "user" "copy" "" "seeder" || true
-                pause_and_continue
-                ;;
-            2)
-                install_command "user" "symlink" "" "seeder" || true
-                pause_and_continue
-                ;;
-            3)
-                install_command "system" "copy" "" "seeder" || true
-                pause_and_continue
-                ;;
-            4)
-                install_command "system" "symlink" "" "seeder" || true
-                pause_and_continue
-                ;;
-            5)
-                uninstall_command "user" "" "seeder" "0" || true
-                pause_and_continue
-                ;;
-            6)
-                uninstall_command "system" "" "seeder" "0" || true
-                pause_and_continue
-                ;;
-            0) break ;;
-            *)
-                echo "无效选择，请重新输入"
-                pause_and_continue
-                ;;
-        esac
     done
 }
 
@@ -9495,7 +11189,9 @@ show_version_info() {
     launch_desc=$(format_launch_mode_badge)
 
     clear_screen
-    echo "====== 版本信息 ======"
+    show_separator
+    printf '  版本与系统信息\n'
+    show_separator
     echo "脚本名称: Seeder Improved"
     echo "当前版本: $SCRIPT_VERSION"
     echo "启动模式: $launch_desc"
@@ -9512,12 +11208,12 @@ show_version_info() {
     echo "$GITHUB_REPO_URL"
     echo ""
     echo "功能特性:"
-    echo "• 自动生成种子文件（3层防同目录自包含）"
-    echo "• PotPlayer 风格缩略图拼图与右侧 Logo"
-    echo "• 视频动图制作（单段动图与 4×4 动图拼图）"
-    echo "• 全局 seeder 命令安装/卸载与默认当前目录工作流"
-    echo "• 上传文件到临时服务器"
-    echo "• 自动检查更新"
+    echo "- 自动生成种子文件（PT/BT 配置、3层防同目录自包含、极简进度条）"
+    echo "- PotPlayer 风格静态缩略图拼图与内置矢量 Logo"
+    echo "- 视频动图制作（单段动图与 4x4 动图拼图）"
+    echo "- 跨发行版一键安装依赖（必要 / 全部，严格提权门禁）"
+    echo "- 全局 seeder 命令智能安装/卸载与在线无缝切换"
+    echo "- 上传文件到临时服务器与自动检查更新"
     echo ""
     echo "系统信息:"
     echo "操作系统: $(uname -s)"
@@ -9749,7 +11445,10 @@ parse_arguments() {
                 fi
                 lower_val=$(to_lower "$2")
                 case "$lower_val" in
-                    user|system) INSTALL_SCOPE="$lower_val" ;;
+                    user|system)
+                        INSTALL_SCOPE="$lower_val"
+                        INSTALL_SCOPE_EXPLICIT="1"
+                        ;;
                     *)
                         echo "错误: 无效的安装作用域 '$2'（可选: user|system）" >&2
                         return 1
@@ -9759,10 +11458,12 @@ parse_arguments() {
                 ;;
             --user)
                 INSTALL_SCOPE="user"
+                INSTALL_SCOPE_EXPLICIT="1"
                 shift
                 ;;
             --system)
                 INSTALL_SCOPE="system"
+                INSTALL_SCOPE_EXPLICIT="1"
                 shift
                 ;;
             --install-mode)
@@ -9786,6 +11487,7 @@ parse_arguments() {
                     return 1
                 fi
                 INSTALL_DIR="$2"
+                INSTALL_SCOPE_EXPLICIT="1"
                 shift 2
                 ;;
             --install-name)
@@ -10172,6 +11874,9 @@ main() {
     trap 'exit 130' INT
     trap 'exit 143' TERM
 
+    # 若由在线临时启动无缝切换（exec）而来，先校验并安全清理前序临时目录
+    cleanup_ephemeral_handoff_dir
+
     check_color_support
 
     # 预扫描参数：-h/-v 早退；--no-cache / --install / --uninstall（含裸首参 install/uninstall）跳过配置缓存读取
@@ -10237,6 +11942,9 @@ main() {
         exit 1
     fi
     if [ "$INSTALL_COMMAND_ONLY" = "1" ]; then
+        if [ "$INSTALL_SCOPE_EXPLICIT" != "1" ] && [ -z "$INSTALL_DIR" ] && [ -z "${XDG_BIN_HOME:-}" ] && is_root_user; then
+            INSTALL_SCOPE="system"
+        fi
         install_command "$INSTALL_SCOPE" "$INSTALL_MODE" "$INSTALL_DIR" "$INSTALL_NAME"
         exit $?
     fi
@@ -10304,10 +12012,21 @@ main() {
         exit 0
     fi
 
-    # 进入交互主菜单；仅缺少核心必需依赖时暂停让用户看清安装提示
+    # 进入交互主菜单；交互 TTY 下缺核心依赖时引导进入「一键安装依赖」菜单（不静默自动装包）
     INTERACTIVE_MODE="1"
     if [ "$MISSING_DEPENDENCIES" -gt 0 ] 2>/dev/null; then
-        pause_and_continue
+        if is_tty_interactive; then
+            local dep_boot_choice="" dep_boot_parsed=""
+            printf '\n'
+            if IFS= read -rp "检测到缺少核心依赖，是否立即进入「一键安装依赖」菜单？(Y/n): " dep_boot_choice; then
+                dep_boot_parsed=$(parse_yes_no "$dep_boot_choice" "y" 2>/dev/null || printf 'n')
+                if [ "$dep_boot_parsed" = "y" ]; then
+                    manage_dependencies_menu
+                fi
+            fi
+        else
+            pause_and_continue
+        fi
     fi
     main_menu
 }
