@@ -70,13 +70,13 @@ fi
 chmod 700 "\$tmp_script" 2>/dev/null || true
 
 if [ "\$#" -gt 0 ]; then
-    SEEDER_EPHEMERAL_LAUNCH=1 SEEDER_LAUNCH_ORIGIN="\$launch_origin" bash "\$tmp_script" "\$@"
+    SEEDER_EPHEMERAL_LAUNCH=1 SEEDER_LAUNCH_ORIGIN="\$launch_origin" SEEDER_EPHEMERAL_TMPDIR="\$tmp_dir" bash "\$tmp_script" "\$@"
     rc=\$?
 elif [ ! -t 0 ] && [ -r /dev/tty ] && [ -w /dev/tty ] && (: </dev/tty) 2>/dev/null; then
-    SEEDER_EPHEMERAL_LAUNCH=1 SEEDER_LAUNCH_ORIGIN="\$launch_origin" bash "\$tmp_script" </dev/tty
+    SEEDER_EPHEMERAL_LAUNCH=1 SEEDER_LAUNCH_ORIGIN="\$launch_origin" SEEDER_EPHEMERAL_TMPDIR="\$tmp_dir" bash "\$tmp_script" </dev/tty
     rc=\$?
 else
-    SEEDER_EPHEMERAL_LAUNCH=1 SEEDER_LAUNCH_ORIGIN="\$launch_origin" bash "\$tmp_script"
+    SEEDER_EPHEMERAL_LAUNCH=1 SEEDER_LAUNCH_ORIGIN="\$launch_origin" SEEDER_EPHEMERAL_TMPDIR="\$tmp_dir" bash "\$tmp_script"
     rc=\$?
 fi
 

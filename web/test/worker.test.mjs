@@ -190,6 +190,7 @@ test('GET / from CLI UA returns bootstrap script and increments D1 counter via w
   const body = await res.text();
   assert.match(body, /^#!\/usr\/bin\/env bash\n/);
   assert.match(body, /SEEDER_EPHEMERAL_LAUNCH=1/);
+  assert.match(body, /SEEDER_EPHEMERAL_TMPDIR="\$tmp_dir"/);
   assert.match(body, /https:\/\/si\.j8\.pics\/seeder_improved\.sh/);
   assert.equal(env.DB.count, 1);
   assert.equal(env.ASSETS.calls.length, 0);
@@ -412,13 +413,26 @@ test('Other asset paths delegate to env.ASSETS without incrementing counter', as
   assert.equal(env.DB.count, 0);
 });
 
-test('buildBootstrapScript normalizes shortDomain and avoids exec', () => {
+test('buildBootstrapScript normalizes shortDomain, forwards SEEDER_EPHEMERAL_TMPDIR, and avoids exec', () => {
   const script = buildBootstrapScript({
     shortDomain: 'https://si.j8.pics/',
     upstreamRawUrl: 'https://raw.githubusercontent.com/Lord2333/seeder_improved/main/seeder_improved.sh',
   });
+  const lineCount = script.trim().split('\n').length;
+  assert.ok(lineCount >= 20 && lineCount <= 60, `Expected 20-60 lines, got ${lineCount}`);
   assert.match(script, /https:\/\/si\.j8\.pics\/seeder_improved\.sh/);
   assert.doesNotMatch(script, /https:\/\/https:\/\//);
   assert.match(script, /trap 'rm -rf -- "\$tmp_dir"' EXIT HUP INT TERM/);
   assert.doesNotMatch(script, /\bexec\b/);
+  const launchLines = script
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.includes('bash "$tmp_script"'));
+  assert.equal(launchLines.length, 3);
+  for (const line of launchLines) {
+    assert.match(
+      line,
+      /SEEDER_EPHEMERAL_LAUNCH=1 SEEDER_LAUNCH_ORIGIN="\$launch_origin" SEEDER_EPHEMERAL_TMPDIR="\$tmp_dir" bash "\$tmp_script"/,
+    );
+  }
 });

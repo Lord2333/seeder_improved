@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>SeederImproved — Linux / macOS 命令行做种、拼图与动图工具箱</title>
-  <meta name="description" content="SeederImproved v1.0.6：面向 Linux 与 macOS 的单文件命令行做种、PotPlayer 风格视频拼图与单段/4×4 动图工具箱。一行命令 bash <(curl -sL si.j8.pics) 即开即用。">
+  <meta name="description" content="SeederImproved v1.0.7：面向 Linux 与 macOS 的单文件命令行做种、PotPlayer 风格视频拼图与单段/4×4 动图工具箱。一行命令 bash <(curl -sL si.j8.pics) 即开即用，内置一键装依赖与极简实时进度条。">
   <meta name="theme-color" content="#0F736B">
   <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
   <link rel="stylesheet" href="styles.css">
@@ -62,7 +62,7 @@
         <div class="hero-copy">
           <div class="hero-eyebrow">
             <span class="status-dot" aria-hidden="true"></span>
-            <span>v1.0.6 · Linux / macOS · Bash 3.2+ 单文件</span>
+            <span>v1.0.7 · Linux / macOS · Bash 3.2+ 单文件</span>
           </div>
 
           <div class="hero-logo">
@@ -96,7 +96,7 @@
           </div>
 
           <p class="hero-note">
-            即开即用不写盘 · 主菜单内一键安装 <code>seeder</code> 命令
+            即开即用不写盘 · 内置一键装依赖与无缝安装切换 <code>seeder</code> 命令
           </p>
 
           <div id="launch-stats" class="launch-stats" hidden>
@@ -114,13 +114,13 @@
           <figure class="preview-frame">
             <img
               src="assets/preview.png"
-              alt="SeederImproved v1.0.6 终端运行截图：展示顶部任务上下文状态栏与 1~7 主菜单（含一级安装与检查更新）"
+              alt="SeederImproved v1.0.7 终端运行截图：展示顶部状态栏（含 Tracker 已设(PT) 与环境状态）及方案 B 双列三区全直达看板（0-14，含一键安装依赖与命令安装）"
               width="1080"
-              height="700"
+              height="760"
               loading="eager"
               decoding="async"
             >
-            <figcaption class="sr-only">SeederImproved v1.0.6 终端主菜单实景预览</figcaption>
+            <figcaption class="sr-only">SeederImproved v1.0.7 终端方案 B 双列三区主菜单实景预览</figcaption>
           </figure>
         </div>
       </div>
@@ -141,8 +141,8 @@
                 <path d="m9 12 2 2 4-4"></path>
               </svg>
             </div>
-            <h3>智能制种防自包含</h3>
-            <p>支持 <code>mktorrent</code> 与 <code>transmission-create</code>，内置 3 层路径与排除防护，避免将生成的种子或预览图打包进新种。</p>
+            <h3>智能制种与极简实时进度</h3>
+            <p>基于 <code>mktorrent</code> 支持 PT/BT 配置与 3 层防自包含保护，制种与作图全程 2 行原地实时进度条，结束汇总成功/失败并可按 <code>d</code> 查明细。</p>
           </article>
 
           <article class="feature-card">
@@ -174,8 +174,8 @@
                 <line x1="12" y1="19" x2="20" y2="19"></line>
               </svg>
             </div>
-            <h3>全局 <code>seeder</code> 命令与默认 <code>$PWD</code></h3>
-            <p>短域名即开即用不写盘，主菜单一级入口随时安装/卸载与检查更新；注册命令后在任意目录启动即默认锁定当前目录。</p>
+            <h3>一键装依赖与全局 <code>seeder</code> 命令</h3>
+            <p>跨 6 大包管理器按「必要/全部」一键装依赖（显式提权确认）；在线临时启动装完 <code>seeder</code> 可无缝切换本地，默认锁定 <code>$PWD</code>。</p>
           </article>
         </div>
       </div>
@@ -246,7 +246,7 @@
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <p class="footer-meta">MIT License · SeederImproved v1.0.6</p>
+      <p class="footer-meta">MIT License · SeederImproved v1.0.7</p>
       <div class="footer-links">
         <a href="https://github.com/Lord2333/seeder_improved/blob/main/USAGE.md" target="_blank" rel="noopener noreferrer">USAGE.md</a>
         <span class="footer-sep" aria-hidden="true">·</span>
