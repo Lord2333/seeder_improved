@@ -8,6 +8,34 @@
 
 ---
 
+## [1.0.9] - 2027-01-01
+
+### 新增
+
+- **GitHub Actions 自动发布流水线（`.github/workflows/release.yml`）**：
+  - 支持推送 `v*` 版本标签（`push.tags: ['v*']`）及手动 `workflow_dispatch`（可选填写 `tag` 输入，留空默认解析为 `v<SCRIPT_VERSION>`）触发自动发布；仅使用官方 `actions/checkout@v4` 与托管环境预装 `gh` CLI（零第三方 Action），权限最小化为 `contents: write` 并按 `ref` 配置并发防重入锁。
+  - 自动执行 `bash -n seeder_improved.sh` 语法检查、单行锚定提取并校验 `v${SCRIPT_VERSION} == ${RELEASE_TAG}` 版本一致、生成并自检 GNU 格式 `seeder_improved.sh.sha256`、从 `CHANGELOG.md` 精确提取对应版本变更并附带 Linux / macOS 校验命令（无匹配章节时平滑回退 `--generate-notes`）、幂等创建或覆盖更新 GitHub Release（上传 `seeder_improved.sh` 与 `seeder_improved.sh.sha256`）并核验发布产物非空。
+
+### 变更与改进
+
+- **默认自更新源切换至 GitHub Releases 并默认启用失败关闭 SHA-256 校验**：
+  - `GITHUB_RAW_URL` 默认地址切换为 `https://github.com/Lord2333/seeder_improved/releases/latest/download/seeder_improved.sh`。
+  - 新增 `SEEDER_GITHUB_SHA256_URL_CUSTOM` 判定：`GITHUB_SHA256_URL` 默认自动指向 `https://github.com/Lord2333/seeder_improved/releases/latest/download/seeder_improved.sh.sha256`，官方常规 `seeder --update` 自动完成 SHA-256 完整性校验（不再弹出「未提供远程 SHA-256」二次确认提示），且下载失败或哈希不匹配严格失败关闭（`-y` / `--yes` 不可绕过）。
+  - 自定义 `SEEDER_GITHUB_RAW_URL` 且未设置 `SEEDER_GITHUB_SHA256_URL` 时自动清空默认上游 `.sha256` 地址，避免与官方 Release 哈希错配；显式设置 `SEEDER_GITHUB_SHA256_URL=""` 可手动禁用远程 `.sha256` 拉取；`SEEDER_TRUSTED_UPDATE_SHA256` 仍保持最高优先级。
+- **补齐短域名回退链路下的 `.sha256` 校验回退**：
+  - `download_remote_script_with_fallback()` 维护 `REMOTE_SCRIPT_USED_SHORT_DOMAIN` 状态标记；当主源失败回退至 `${SHORT_DOMAIN_URL}/seeder_improved.sh` 且主 `.sha256` 拉取失败、未显式自定义 `SEEDER_GITHUB_SHA256_URL` 时，`verify_remote_checksum()` 会继续尝试 `${SHORT_DOMAIN_URL}/seeder_improved.sh.sha256` 完成校验，回退失败（如 404）或哈希不匹配仍严格失败关闭。
+- **强化下载重定向安全**：
+  - `download_file()` 的 `curl` 调用新增 `--proto-redir '=https'`（配合 `--proto '=https' --tlsv1.2`），确保 GitHub Releases 302 跳转至对象存储全程仅允许 HTTPS 重定向，杜绝协议降级至明文 HTTP。
+- **更新指引与帮助输出同步**：
+  - 更新 `check_update()` 手动下载与更新日志入口，指向 `${GITHUB_REPO_URL%/}/releases/latest`、`.sha256` 校验文件及 `CHANGELOG.md`；在 `show_help()` 中更新 `--update` 说明并补充 `SEEDER_GITHUB_RAW_URL`、`SEEDER_GITHUB_SHA256_URL`、`SEEDER_TRUSTED_UPDATE_SHA256` 与 `SEEDER_SHORT_DOMAIN_URL` 环境变量摘要。
+
+### 文档与测试
+
+- **版本号升级与文档同步**：升级脚本版本号 `SCRIPT_VERSION` 至 `1.0.9`，同步更新 [README.md](README.md)、[USAGE.md](USAGE.md)（含 GitHub Releases 手动下载校验、默认 SHA-256 自更新机制、环境变量覆盖规则与维护者自动发布流程）与本变更日志。
+- **新增 v1.0.9 发布与校验回归测试**：新增 `tests/test_v109_release_sha256.sh` 回归测试套件，覆盖默认 Releases URL、自定义源自动清空与显式空串 opt-out、HTTPS 302 重定向校验、防篡改与 404 失败关闭、短域名 `.sha256` 回退及 `.github/workflows/release.yml` 静态验证。
+
+---
+
 ## [1.0.8] - 2027-01-01
 
 ### 修复

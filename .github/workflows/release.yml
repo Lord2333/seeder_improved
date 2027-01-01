@@ -1,0 +1,268 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to publish (e.g. v1.0.9; leave empty to use v<SCRIPT_VERSION>)'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Verify & Publish GitHub Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify script syntax
+        run: bash -n seeder_improved.sh
+
+      - name: Extract SCRIPT_VERSION and verify tag parity
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+
+          match_count="$(grep -cE '^SCRIPT_VERSION=' seeder_improved.sh || true)"
+          if [ "$match_count" -ne 1 ]; then
+            echo "::error::Expected exactly one ^SCRIPT_VERSION= definition in seeder_improved.sh, found ${match_count}."
+            exit 1
+          fi
+
+          version_line="$(grep -E '^SCRIPT_VERSION=' seeder_improved.sh)"
+          SCRIPT_VERSION="${version_line#SCRIPT_VERSION=}"
+          SCRIPT_VERSION="${SCRIPT_VERSION%%#*}"
+          SCRIPT_VERSION="$(printf '%s' "$SCRIPT_VERSION" | tr -d "\"'[:space:]")"
+
+          if [[ ! "$SCRIPT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid SCRIPT_VERSION extracted from seeder_improved.sh: '${SCRIPT_VERSION}'."
+            exit 1
+          fi
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ -n "${INPUT_TAG:-}" ]; then
+              RELEASE_TAG="$INPUT_TAG"
+            elif [ "$REF_TYPE" = "tag" ]; then
+              RELEASE_TAG="$REF_NAME"
+            else
+              RELEASE_TAG="v${SCRIPT_VERSION}"
+            fi
+          else
+            if [ "$REF_TYPE" != "tag" ]; then
+              echo "::error::Expected tag ref for event '${EVENT_NAME}', got '${REF_TYPE}' (${REF_NAME})."
+              exit 1
+            fi
+            RELEASE_TAG="$REF_NAME"
+          fi
+
+          EXPECTED_TAG="v${SCRIPT_VERSION}"
+          if [ "$RELEASE_TAG" != "$EXPECTED_TAG" ]; then
+            echo "::error::Release tag mismatch: release tag is '${RELEASE_TAG}', but seeder_improved.sh SCRIPT_VERSION is '${SCRIPT_VERSION}' (expected '${EXPECTED_TAG}')."
+            exit 1
+          fi
+
+          echo "Verified SCRIPT_VERSION=${SCRIPT_VERSION} matches RELEASE_TAG=${RELEASE_TAG}"
+          {
+            echo "script_version=${SCRIPT_VERSION}"
+            echo "release_tag=${RELEASE_TAG}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Generate and verify SHA-256 checksum
+        id: checksum
+        run: |
+          set -euo pipefail
+
+          sha256sum seeder_improved.sh > seeder_improved.sh.sha256
+          sha256sum -c seeder_improved.sh.sha256
+
+          SCRIPT_SHA256="$(awk '{print $1}' seeder_improved.sh.sha256)"
+          if [[ ! "$SCRIPT_SHA256" =~ ^[a-f0-9]{64}$ ]]; then
+            echo "::error::Unexpected SHA-256 digest format: '${SCRIPT_SHA256}'."
+            exit 1
+          fi
+
+          echo "SHA-256 checksum:"
+          cat seeder_improved.sh.sha256
+
+          {
+            echo "### SHA-256 Checksum"
+            echo ""
+            echo '```text'
+            cat seeder_improved.sh.sha256
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          echo "sha256=${SCRIPT_SHA256}" >> "$GITHUB_OUTPUT"
+
+      - name: Extract release notes from CHANGELOG.md
+        id: notes
+        env:
+          SCRIPT_VERSION: ${{ steps.meta.outputs.script_version }}
+          RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+
+          NOTES_FILE="${RUNNER_TEMP:-/tmp}/release_notes.md"
+          : > "$NOTES_FILE"
+          HAS_NOTES="false"
+
+          if [ -f CHANGELOG.md ]; then
+            awk -v ver="$SCRIPT_VERSION" '
+              BEGIN {
+                prefix = "## [" ver "]"
+                plen = length(prefix)
+                found = 0
+                in_fence = 0
+                n = 0
+              }
+              {
+                sub(/\r$/, "")
+              }
+              !found {
+                if (substr($0, 1, plen) == prefix) {
+                  next_ch = substr($0, plen + 1, 1)
+                  if (next_ch == "" || next_ch == " " || next_ch == "\t" || next_ch == "(") {
+                    found = 1
+                    heading = $0
+                  }
+                }
+                next
+              }
+              found {
+                if ($0 ~ /^```/) {
+                  in_fence = !in_fence
+                }
+                if (!in_fence && $0 ~ /^##[[:space:]]+/) {
+                  exit
+                }
+                lines[++n] = $0
+              }
+              END {
+                if (!found) exit 0
+                while (n > 0 && (lines[n] ~ /^[[:space:]]*$/ || lines[n] ~ /^[[:space:]]*---+[[:space:]]*$/)) {
+                  n--
+                }
+                start = 1
+                while (start <= n && lines[start] ~ /^[[:space:]]*$/) {
+                  start++
+                }
+                if (start > n) exit 0
+                print heading
+                print ""
+                for (i = start; i <= n; i++) {
+                  print lines[i]
+                }
+              }
+            ' CHANGELOG.md > "$NOTES_FILE"
+          fi
+
+          if [ -s "$NOTES_FILE" ]; then
+            {
+              printf '\n---\n\n### SHA-256 校验 / Checksum Verification\n\n'
+              printf '```text\n'
+              cat seeder_improved.sh.sha256
+              printf '```\n\n'
+              printf '下载并校验脚本完整性（Linux / macOS）：\n\n'
+              printf '```bash\n'
+              printf 'curl -fsSLO "https://github.com/%s/releases/download/%s/seeder_improved.sh"\n' "$GITHUB_REPOSITORY" "$RELEASE_TAG"
+              printf 'curl -fsSLO "https://github.com/%s/releases/download/%s/seeder_improved.sh.sha256"\n' "$GITHUB_REPOSITORY" "$RELEASE_TAG"
+              printf '# Linux\n'
+              printf 'sha256sum -c seeder_improved.sh.sha256\n'
+              printf '# macOS\n'
+              printf 'shasum -a 256 -c seeder_improved.sh.sha256\n'
+              printf '```\n'
+            } >> "$NOTES_FILE"
+            HAS_NOTES="true"
+            echo "Prepared release notes from CHANGELOG.md for version ${SCRIPT_VERSION}."
+          else
+            echo "::warning::No matching section '## [${SCRIPT_VERSION}]' found in CHANGELOG.md; will fall back to --generate-notes."
+          fi
+
+          {
+            echo "notes_file=${NOTES_FILE}"
+            echo "has_notes=${HAS_NOTES}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          SCRIPT_VERSION: ${{ steps.meta.outputs.script_version }}
+          RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
+          NOTES_FILE: ${{ steps.notes.outputs.notes_file }}
+          HAS_NOTES: ${{ steps.notes.outputs.has_notes }}
+        run: |
+          set -euo pipefail
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "Release ${RELEASE_TAG} already exists; uploading assets with --clobber..."
+            gh release upload "$RELEASE_TAG" seeder_improved.sh seeder_improved.sh.sha256 --clobber
+            if [ "$HAS_NOTES" = "true" ] && [ -s "$NOTES_FILE" ]; then
+              gh release edit "$RELEASE_TAG" --title "Seeder Improved ${RELEASE_TAG}" --notes-file "$NOTES_FILE"
+            else
+              echo "::warning::Keeping existing release notes for ${RELEASE_TAG} (no matching CHANGELOG.md section)."
+            fi
+          else
+            echo "Creating new GitHub Release ${RELEASE_TAG}..."
+            create_args=(
+              "$RELEASE_TAG"
+              seeder_improved.sh
+              seeder_improved.sh.sha256
+              --title "Seeder Improved ${RELEASE_TAG}"
+            )
+            if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+              create_args+=(--target "$GITHUB_SHA")
+            fi
+            if [[ "$SCRIPT_VERSION" == *-* ]]; then
+              create_args+=(--prerelease)
+            fi
+            if [ "$HAS_NOTES" = "true" ] && [ -s "$NOTES_FILE" ]; then
+              create_args+=(--notes-file "$NOTES_FILE")
+            else
+              create_args+=(--generate-notes)
+            fi
+            gh release create "${create_args[@]}"
+          fi
+
+      - name: Verify published release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+
+          assets_json="$(gh release view "$RELEASE_TAG" --json assets)"
+          echo "$assets_json"
+
+          for expected_asset in seeder_improved.sh seeder_improved.sh.sha256; do
+            if ! printf '%s\n' "$assets_json" | jq -e --arg name "$expected_asset" '.assets[] | select(.name == $name and .size > 0)' >/dev/null; then
+              echo "::error::Missing or empty asset '${expected_asset}' on GitHub Release '${RELEASE_TAG}'."
+              exit 1
+            fi
+          done
+
+          echo "Verified all release assets for ${RELEASE_TAG}."
+          {
+            echo "### Published Release"
+            echo ""
+            echo "- Tag: \`${RELEASE_TAG}\`"
+            echo "- Assets verified: \`seeder_improved.sh\`, \`seeder_improved.sh.sha256\`"
+          } >> "$GITHUB_STEP_SUMMARY"

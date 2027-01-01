@@ -1,8 +1,8 @@
-# Seeder Improved 使用手册 (v1.0.8)
+# Seeder Improved 使用手册 (v1.0.9)
 
 [← 返回项目主页 (README.md)](README.md) · [短域名引导站部署指南 (web/DEPLOY.md)](web/DEPLOY.md)
 
-本手册为 **Seeder Improved v1.0.8** 的完整工程使用参考，涵盖短域名 `si.j8.pics` 一键临时启动与装完无缝切换本地、智能全局命令安装注册、跨 6 大平台一键安装依赖、FFmpeg 4.4+（含 Ubuntu 22.04 官方源 `4.4.2` 至 8.x）原生兼容、方案 B 双列三区全直达交互看板（`0-14`）、制种与作图极简实时进度条、PotPlayer 风格静态缩略图与内置矢量 Logo、GIF / WebP 动图制作、3 层防自包含制种、分卷上传、安全自更新与回退，以及与 `seeder_improved.sh` 源码 100% 同步的全量 CLI 参数、配置键与环境变量参考。
+本手册为 **Seeder Improved v1.0.9** 的完整工程使用参考，涵盖短域名 `si.j8.pics` 一键临时启动与装完无缝切换本地、智能全局命令安装注册、跨 6 大平台一键安装依赖、FFmpeg 4.4+（含 Ubuntu 22.04 官方源 `4.4.2` 至 8.x）原生兼容、方案 B 双列三区全直达交互看板（`0-14`）、制种与作图极简实时进度条、PotPlayer 风格静态缩略图与内置矢量 Logo、GIF / WebP 动图制作、3 层防自包含制种、分卷上传、GitHub Releases 自动发布与默认失败关闭 SHA-256 安全自更新（含短域名回退），以及与 `seeder_improved.sh` 源码 100% 同步的全量 CLI 参数、配置键与环境变量参考。
 
 ## 文档目录
 
@@ -49,24 +49,31 @@ bash <(curl -sL si.j8.pics) -d "/path/to/my videos" --generate-thumbnails --thum
 
 ### 2. 手动下载脚本与完整性校验（备选）
 
-从官方 GitHub 仓库下载主脚本并设置执行权限：
+推荐从官方 **GitHub Releases** 下载最新稳定版脚本及其由 GitHub Actions 自动生成的 GNU 格式 `.sha256` 校验文件并核对完整性：
 
 ```bash
-curl -fsSL -o seeder_improved.sh https://raw.githubusercontent.com/Lord2333/seeder_improved/main/seeder_improved.sh
+curl -fsSLO https://github.com/Lord2333/seeder_improved/releases/latest/download/seeder_improved.sh
+curl -fsSLO https://github.com/Lord2333/seeder_improved/releases/latest/download/seeder_improved.sh.sha256
+
+# Linux 校验
+sha256sum -c seeder_improved.sh.sha256
+
+# macOS 校验
+shasum -a 256 -c seeder_improved.sh.sha256
+
 chmod +x seeder_improved.sh
 ```
 
-建议在首次运行前核对 SHA-256 校验和，并与发布页或已知可信哈希比对：
+如需拉取 `main` 分支最新源码或通过短域名镜像手动下载，也可使用：
 
 ```bash
-# Linux
-sha256sum seeder_improved.sh
-
-# macOS
-shasum -a 256 seeder_improved.sh
+curl -fsSL -o seeder_improved.sh https://raw.githubusercontent.com/Lord2333/seeder_improved/main/seeder_improved.sh
+# 或短域名边缘镜像：curl -fsSL -o seeder_improved.sh https://si.j8.pics/seeder_improved.sh
+chmod +x seeder_improved.sh
+sha256sum seeder_improved.sh   # macOS: shasum -a 256 seeder_improved.sh
 ```
 
-> 使用 `--update` 在线自更新时，可通过 `SEEDER_TRUSTED_UPDATE_SHA256` 或 `SEEDER_GITHUB_SHA256_URL` 启用强制 SHA-256 校验（详见 [文件上传与在线自更新](#文件上传与在线自更新) 与 [配置缓存与环境变量](#配置缓存与环境变量)）。
+> 使用 `--update` 在线自更新时，默认已从 GitHub Releases 自动拉取并强制校验 `seeder_improved.sh.sha256`（失败关闭），也可通过 `SEEDER_TRUSTED_UPDATE_SHA256` 固定 64 位哈希或通过 `SEEDER_GITHUB_SHA256_URL` 自定义/禁用远程校验地址（详见 [文件上传与在线自更新](#文件上传与在线自更新) 与 [配置缓存与环境变量](#配置缓存与环境变量)）。
 
 ### 3. 注册与卸载全局 `seeder` 命令
 
@@ -205,7 +212,7 @@ seeder
 `v1.0.7` 将交互主菜单重构为 56 列等宽 **方案 B 双列三区全直达看板**（零多余二级跳转，高频操作与系统维护全部一级直达）：
 
 - **顶部上下文状态栏（3 行高密度摘要）**：
-  - 标题栏：`Seeder Improved v1.0.8  [<启动模式>]`（`命令模式: seeder` / `脚本直启` / `在线临时启动: si.j8.pics`）
+  - 标题栏：`Seeder Improved v1.0.9  [<启动模式>]`（`命令模式: seeder` / `脚本直启` / `在线临时启动: si.j8.pics`）
   - `目标: <路径> [<目录|单文件>]`：超过 40 字符自动头部省略（`...`）；在根目录 `/` 启动时显示黄色警示并引导按 `[1]` 切换；在 `$HOME` 启动不做全盘递归扫描，秒级渲染。
   - `配置: <种子跟随目录|种子固定目录> | Tracker: <已设|未设>(<PT|BT>)`：明确区分 **`PT`**（私人种子）与 **`BT`**（公开种子），并移除了冗余的进度状态字样。
   - `环境: 依赖 [<已就绪|缺核X|缺选Y|缺核X/选Y>] | 命令 [<已安装|冲突|未安装>]`：实时反映依赖与 `seeder` 命令安装状态。
@@ -225,7 +232,7 @@ seeder
   - **依赖与系统维护**
     - `11. 一键安装依赖 [就绪/缺核/缺选]`（跨 6 大平台按「必要 / 全部」一键安装或重新检测）
     - `12. 安装/卸载命令 [已装/冲突/未装]`（`root` 智能默认系统级、非 `root` 确认写 rc、在线临时启动隐藏软链并支持装完无缝 `exec` 切换本地）
-    - `13. 检查脚本更新`（支持短域名镜像回退与临时启动定向更新本机已安装 `seeder`）
+    - `13. 检查脚本更新`（默认从 GitHub Releases 下载并自动强制校验 SHA-256，支持短域名镜像回退与临时启动定向更新本机已安装 `seeder`）
     - `14. 版本与系统信息`（查看版本号、启动模式、临时启动来源、真实脚本路径、`seeder` 注册状态、XDG 目录及系统信息）
   - `0. 退出`
 
@@ -399,15 +406,26 @@ seeder
 > - 交互模式下必须手动输入 `y`/`yes` 确认（默认 `n`）；
 > - 非交互模式下，**仅传 `-y` / `--yes` 会被拒绝**，必须显式传入 `--allow-public-upload` 或设置环境变量 `SEEDER_ALLOW_PUBLIC_UPLOAD=1`。
 
-### 3. 安全在线自更新（`--update`）与短域名回退
+### 3. 安全在线自更新（`--update`）、自动 SHA-256 校验与短域名回退
 
-- **更新源自动回退规则**：默认优先通过 HTTPS 从 `GITHUB_RAW_URL`（GitHub Raw）下载远程脚本；**仅当用户未显式设置 `SEEDER_GITHUB_RAW_URL` 且 `SEEDER_SHORT_DOMAIN_URL` 非空（默认 `https://si.j8.pics`）时**，主源下载失败才自动回退尝试 `${SEEDER_SHORT_DOMAIN_URL%/}/seeder_improved.sh`。显式指定 `SEEDER_GITHUB_RAW_URL` 或设置 `SEEDER_SHORT_DOMAIN_URL=""` 会严格禁用回退。
+- **默认 GitHub Releases 更新源与自动失败关闭 SHA-256 校验**：
+  - `v1.0.9` 起，默认更新源 `GITHUB_RAW_URL` 指向官方 GitHub Releases 最新稳定产物 `https://github.com/Lord2333/seeder_improved/releases/latest/download/seeder_improved.sh`，并默认自动将 `GITHUB_SHA256_URL` 指向配套校验文件 `https://github.com/Lord2333/seeder_improved/releases/latest/download/seeder_improved.sh.sha256`。
+  - 底层 `download_file` 在 `curl` 中强制启用 `--proto '=https' --proto-redir '=https' --tlsv1.2`（`wget` 兼容启用 `--https-only`），确保 GitHub Releases 302 跳转至对象存储（`objects.githubusercontent.com`）全程仅允许 HTTPS 重定向，杜绝协议降级。
+  - 官方常规升级时自动下载并比对 `.sha256`（**不再触发「未提供远程 SHA-256」二次确认提示**），且严格执行**失败关闭**策略：远程 `.sha256` 不可达（如 404/网络失败）、格式异常或哈希不匹配时立即拒绝更新，**`-y` / `--yes` 无法绕过校验失败**。
+- **自定义源与 SHA-256 覆盖规则**：
+  - 当用户自定义 `SEEDER_GITHUB_RAW_URL` 且未设置 `SEEDER_GITHUB_SHA256_URL` 时，脚本自动将默认的 `GITHUB_SHA256_URL` 置空，避免拿自定义脚本误与上游官方 Release `.sha256` 比对产生假错配；
+  - 显式设置 `SEEDER_GITHUB_SHA256_URL=""` 可手动关闭远程 `.sha256` 拉取（此时将进入未提供远程 SHA-256 的显式确认流程）；
+  - 设置 `SEEDER_TRUSTED_UPDATE_SHA256`（64 位十六进制摘要）具有最高优先级，直接按该固定可信哈希校验而不拉取远程 `.sha256` 文件（同样严格失败关闭）。
+- **脚本与校验文件的短域名自动回退规则**：
+  - 仅当用户未显式设置 `SEEDER_GITHUB_RAW_URL` 且 `SEEDER_SHORT_DOMAIN_URL` 非空（默认 `https://si.j8.pics`）时，主更新源下载失败才自动回退尝试 `${SEEDER_SHORT_DOMAIN_URL%/}/seeder_improved.sh`；
+  - 若上述脚本下载已回退至短域名镜像，且主 `GITHUB_SHA256_URL` 拉取失败、且用户未显式设置 `SEEDER_GITHUB_SHA256_URL`，`verify_remote_checksum` 会继续尝试 `${SEEDER_SHORT_DOMAIN_URL%/}/seeder_improved.sh.sha256` 完成校验；若回退 `.sha256` 同样不可达或哈希不匹配，依旧严格失败关闭并拒绝更新。
+  - 显式指定 `SEEDER_GITHUB_RAW_URL` 或设置 `SEEDER_SHORT_DOMAIN_URL=""` 会严格禁用脚本及校验文件的短域名回退；显式设置 `SEEDER_GITHUB_SHA256_URL` 会禁用校验文件的短域名回退。
 - **在线临时启动模式下的更新协同**：
   - 若本机尚未安装真实的 `seeder` 命令（第三方同名 `foreign` 程序会被严格忽略，绝不覆写）：清晰提示当前已通过短域名运行最新版本，**绝不覆写 `/tmp` 临时副本**，引导返回主菜单按 `[12]` 安装或启动时附加 `--install`；
   - 若本机已安装真实 `seeder` 命令（优先命中 `$PATH` 中可执行的真实 `seeder`，其次依次匹配在 `$PATH` 内的用户级/系统级及其他真实副本）：提取该已安装目标的版本号与远程版本进行反对称 SemVer 比较，允许定向备份并原子更新本机已安装命令，完成后不重启至 `/tmp` 临时路径。
 - **写权限前置校验（`NEW-005`）**：只读目标（如系统级 `/usr/local/bin/seeder` 在普通用户下）或只读所在目录会在创建任何 `.backup.*` 文件之前立即拦截并提示手工执行 `sudo` 更新命令，绝不静默调用 `sudo`，也不残留冗余备份文件。
-- **校验与原子替换**：下载后强制执行 `bash -n` 语法校验，解析符号链接真实目标并原子替换；本地安装/脚本直启模式下完成后可保留原启动方式重启。
-- **可选强制 SHA-256 完整性校验**：配置 `SEEDER_TRUSTED_UPDATE_SHA256`（本地 64 位十六进制哈希）或 `SEEDER_GITHUB_SHA256_URL`（远程 `.sha256` HTTPS 地址）后严格失败关闭——下载或校验失败立即中止更新，且 **`-y` / `--yes` 无法绕过校验失败**。
+- **校验与原子替换**：下载后强制执行 `bash -n` 语法校验，解析符号链接真实目标并原子替换；交互更新菜单中的手动下载与更新日志指引同步指向 GitHub Releases 最新页（`releases/latest`）、`.sha256` 校验文件及 `CHANGELOG.md`；本地安装/脚本直启模式下完成后可保留原启动方式重启。
+- **维护者自动发布流程（`.github/workflows/release.yml`）**：仓库维护者在同步版本号并推送 `vX.Y.Z` 标签（`push.tags: ['v*']`）或通过 GitHub Actions 手动触发 `workflow_dispatch`（可选填写 `tag`，留空默认解析为 `v<SCRIPT_VERSION>`）后，工作流（仅使用官方 `actions/checkout@v4` 与内置 `gh` CLI，权限最小化为 `contents: write`）会自动执行 `bash -n seeder_improved.sh` 语法检查、校验 `SCRIPT_VERSION` 与标签严格一致、生成并验证 GNU 格式 `seeder_improved.sh.sha256`、从 `CHANGELOG.md` 提取对应版本说明（缺失时回退 `--generate-notes`），并幂等发布或覆盖更新 GitHub Release 产物（`seeder_improved.sh` 与 `seeder_improved.sh.sha256`）且核验资产非空。
 
 ---
 
@@ -423,7 +441,7 @@ seeder
 
 ### 2. 全量 CLI 参数参考表
 
-> 与 `seeder_improved.sh`（v1.0.8）`parse_arguments` 全部 55 个长选项、9 个短选项、2 个子命令及位置参数 100% 一致。
+> 与 `seeder_improved.sh`（v1.0.9）`parse_arguments` 全部 55 个长选项、9 个短选项、2 个子命令及位置参数 100% 一致。
 
 #### 目录与路径选项
 
@@ -492,7 +510,7 @@ seeder
 | `--generate-torrent` | 动作：生成 `.torrent` 种子文件 | `--generate-torrent` |
 | `--upload-thumbs` | 动作：上传缩略图文件夹（自动 `7z` 极限压缩，超 25 MiB 自动 25 MB 分卷） | `--upload-thumbs` |
 | `--upload-torrent` | 动作：上传 `.torrent` 种子文件 | `--upload-torrent` |
-| `--update` | 动作：检查最新版本并在线更新（默认优先 GitHub Raw，主源失败时按规则自动回退短域名镜像；临时启动时定向更新本机已安装 `seeder`） | `--update` |
+| `--update` | 动作：检查 GitHub Releases 最新版本并在线更新（默认自动强制校验 `.sha256`；主源失败时按规则自动回退短域名镜像；临时启动时定向更新本机已安装 `seeder`） | `--update` |
 
 #### 全局命令安装、卸载与信息选项
 
@@ -553,7 +571,8 @@ seeder --no-cache /path/to/videos -a http://tracker.example.com/announce \
 # 9. 非交互上传种子文件（必须显式传入 --allow-public-upload 确认 Passkey 风险）
 seeder /path/to/videos -t /path/to/torrents --upload-torrent --allow-public-upload
 
-# 10. 带可信 SHA-256 强制校验的在线自更新
+# 10. 在线自更新（默认从 GitHub Releases 下载并自动强制校验 SHA-256；也可显式固定 64 位可信哈希）
+seeder --update
 SEEDER_TRUSTED_UPDATE_SHA256="<64位十六进制SHA256>" seeder --update
 ```
 
@@ -603,11 +622,11 @@ SEEDER_TRUSTED_UPDATE_SHA256="<64位十六进制SHA256>" seeder --update
 
 | # | 环境变量 | 默认值 / 行为 | 说明 |
 |---|----------|---------------|------|
-| 1 | `SEEDER_GITHUB_RAW_URL` | 官方仓库 `main` 分支直链 | 自定义 `--update` 远程脚本下载直链（必须为 `https://`）；**显式设置后将禁用短域名镜像自动回退** |
+| 1 | `SEEDER_GITHUB_RAW_URL` | 官方 GitHub Releases 最新 `seeder_improved.sh` 直链 | 自定义 `--update` 远程脚本下载直链（必须为 `https://`）；**显式设置后将禁用短域名镜像自动回退**，且若未同时设置 `SEEDER_GITHUB_SHA256_URL` 会自动清空默认的上游 `.sha256` 地址 |
 | 2 | `SEEDER_GITHUB_REPO_URL` | 官方 GitHub 仓库地址 | 自定义展示的 GitHub 项目地址 |
-| 3 | `SEEDER_GITHUB_SHA256_URL` | 未设置 | 指定远程 `.sha256` 校验文件 HTTPS 地址；配置后严格失败关闭（下载或校验失败即拒绝更新） |
-| 4 | `SEEDER_TRUSTED_UPDATE_SHA256` | 未设置 | 直接指定本地受信任的目标脚本 64 位十六进制 SHA-256 校验值 |
-| 5 | `SEEDER_SHORT_DOMAIN_URL` | `https://si.j8.pics` | 短域名镜像根地址；未自定义 `SEEDER_GITHUB_RAW_URL` 且主源下载失败时自动回退至 `${SEEDER_SHORT_DOMAIN_URL%/}/seeder_improved.sh`；**显式设为空串 `""` 可禁用回退** |
+| 3 | `SEEDER_GITHUB_SHA256_URL` | 官方 GitHub Releases 最新 `seeder_improved.sh.sha256` 直链（未自定义 `SEEDER_GITHUB_RAW_URL` 时自动启用） | 指定远程 `.sha256` 校验文件 HTTPS 地址，非空时严格失败关闭（下载或校验失败即拒绝更新）；自定义 `SEEDER_GITHUB_RAW_URL` 且未设置本变量时自动清空；**显式设为空串 `""` 可手动禁用远程 `.sha256` 拉取**；显式指定自定义地址时会禁用校验文件的短域名回退 |
+| 4 | `SEEDER_TRUSTED_UPDATE_SHA256` | 未设置 | 直接固定本地受信任的目标脚本 64 位十六进制 SHA-256 校验值（最高优先级，不依赖远程 `.sha256` 文件，严格失败关闭） |
+| 5 | `SEEDER_SHORT_DOMAIN_URL` | `https://si.j8.pics` | 短域名镜像根地址；未自定义 `SEEDER_GITHUB_RAW_URL` 且主源下载失败时自动回退至 `${SEEDER_SHORT_DOMAIN_URL%/}/seeder_improved.sh`（若主 `.sha256` 同时拉取失败且未显式设置 `SEEDER_GITHUB_SHA256_URL`，进一步尝试 `${SEEDER_SHORT_DOMAIN_URL%/}/seeder_improved.sh.sha256`，仍严格失败关闭）；**显式设为空串 `""` 可禁用回退** |
 | 6 | `SEEDER_EPHEMERAL_LAUNCH` | `0` | 设为 `1` 时启用在线临时启动模式（由短域名引导脚本自动注入）：显示临时启动徽标、隐藏/禁止 `symlink` 安装、装完支持无缝 `exec` 切换本地、更新时仅定向更新本机已安装 `seeder` 且不覆盖 `/tmp` 副本 |
 | 7 | `SEEDER_LAUNCH_ORIGIN` | 未设置 | 仅在 `SEEDER_EPHEMERAL_LAUNCH=1` 时生效，标识临时启动来源地址（如 `https://si.j8.pics`），用于主菜单徽标、版本信息及提权命令提示 |
 | 8 | `SEEDER_EPHEMERAL_TMPDIR` | 未设置 | 由短域名引导脚本（`web/src/bootstrap.js`）在全部 3 个启动分支自动透传的临时沙盒目录路径（`${TMPDIR:-/tmp}/seeder_run.XXXXXX`）；在临时启动下安装 `seeder` 并确认无缝 `exec` 切换本地时，交接给新进程经安全校验后立即回收，避免临时目录滞留至会话结束 |
@@ -684,7 +703,7 @@ SEEDER_TRUSTED_UPDATE_SHA256="<64位十六进制SHA256>" seeder --update
 2. **私有种子 Passkey 防护**：私有 `.torrent` 含有个人 Passkey，避免在不可信网络传播；非交互上传必须显式传入 `--allow-public-upload` 或 `SEEDER_ALLOW_PUBLIC_UPLOAD=1`，仅 `-y` 会被拒绝。
 3. **零静默提权**：系统级安装（`--system`）、只读系统副本更新（`sudo seeder --update`）绝不静默调用 `sudo`；主菜单 `[11]` 一键安装依赖通过唯一门禁 `run_pkg_manager_cmd` 强制预览全部命令并经用户显式输入 `y` 确认（默认 `n`）方可提权，且 macOS `brew` 严禁 `sudo` 并拒绝以 `root` 运行。
 4. **缓存与沙盒安全**：缓存目录强制 `0700`、缓存文件强制 `0600`，拒绝软链及非当前用户属主/组可写路径；所有临时沙盒与内置矢量 Logo 渲染中间文件退出时自动清理，绝不落盘用户系统目录。
-5. **网络传输与磁盘空间**：上传、在线自更新及首次下载字体缓存均强制 HTTPS TLS 1.2+ 且设有超时，临时分享文件仅保存 10 分钟；请确保临时目录具备足够空间存放静态/动态拼图及 `7z` 分卷包。
+5. **网络传输、完整性校验与磁盘空间**：上传、在线自更新及首次下载字体缓存均强制 HTTPS TLS 1.2+ 且设有超时（`curl` 启用 `--proto '=https' --proto-redir '=https'` 杜绝重定向降级），官方 `--update` 默认启用失败关闭的 GitHub Releases SHA-256 自动校验；临时分享文件仅保存 10 分钟；请确保临时目录具备足够空间存放静态/动态拼图及 `7z` 分卷包。
 
 ### 2. 常见问题（FAQ）
 

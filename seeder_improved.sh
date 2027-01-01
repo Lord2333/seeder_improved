@@ -11,21 +11,33 @@ SEEDER_INVOKED_CMD="$SCRIPT_INVOKED_PATH"
 # ========================================
 # 版本信息
 # ========================================
-SCRIPT_VERSION="1.0.8"
+SCRIPT_VERSION="1.0.9"
 SCRIPT_APP_ID="seeder_improved"
 SEEDER_GITHUB_RAW_URL_CUSTOM="0"
 if [ -n "${SEEDER_GITHUB_RAW_URL:-}" ]; then
     SEEDER_GITHUB_RAW_URL_CUSTOM="1"
 fi
-GITHUB_RAW_URL="${SEEDER_GITHUB_RAW_URL:-https://raw.githubusercontent.com/Lord2333/seeder_improved/main/seeder_improved.sh}"
+GITHUB_RAW_URL="${SEEDER_GITHUB_RAW_URL:-https://github.com/Lord2333/seeder_improved/releases/latest/download/seeder_improved.sh}"
 SHORT_DOMAIN_URL="${SEEDER_SHORT_DOMAIN_URL-https://si.j8.pics}"
+REMOTE_SCRIPT_USED_SHORT_DOMAIN="0"
 SEEDER_EPHEMERAL_LAUNCH="${SEEDER_EPHEMERAL_LAUNCH:-0}"
 SEEDER_LAUNCH_ORIGIN="${SEEDER_LAUNCH_ORIGIN:-}"
 SEEDER_EPHEMERAL_TMPDIR="${SEEDER_EPHEMERAL_TMPDIR:-}"
 GITHUB_REPO_URL="${SEEDER_GITHUB_REPO_URL:-https://github.com/Lord2333/seeder_improved}"
-# 可选的远程 SHA-256 文件地址。发布到 GitHub 后可配置为同目录下的 .sha256 文件。
-GITHUB_SHA256_URL="${SEEDER_GITHUB_SHA256_URL:-}"
-# 发布新版本时由维护者在本地版本中写入；留空时禁止自动覆盖脚本。
+# 远程 SHA-256 校验文件地址：
+# - 默认自动指向 GitHub Releases 的 seeder_improved.sh.sha256（失败关闭自动校验）；
+# - 自定义 SEEDER_GITHUB_RAW_URL 且未设置 SEEDER_GITHUB_SHA256_URL 时自动留空，避免与上游 Release .sha256 错配；
+# - 显式传入 SEEDER_GITHUB_SHA256_URL="" 可手动禁用远程 .sha256 拉取。
+SEEDER_GITHUB_SHA256_URL_CUSTOM="0"
+if [ -n "${SEEDER_GITHUB_SHA256_URL+x}" ]; then
+    SEEDER_GITHUB_SHA256_URL_CUSTOM="1"
+    GITHUB_SHA256_URL="$SEEDER_GITHUB_SHA256_URL"
+elif [ "$SEEDER_GITHUB_RAW_URL_CUSTOM" = "0" ]; then
+    GITHUB_SHA256_URL="https://github.com/Lord2333/seeder_improved/releases/latest/download/seeder_improved.sh.sha256"
+else
+    GITHUB_SHA256_URL=""
+fi
+# 可选的固定可信 SHA-256（64 位十六进制）；设置后优先直接校验，不依赖远程 .sha256 文件。
 TRUSTED_UPDATE_SHA256="${SEEDER_TRUSTED_UPDATE_SHA256:-}"
 
 # ========================================
@@ -744,7 +756,7 @@ download_file() {
 
     if command -v curl &>/dev/null; then
         curl --fail --location --silent --show-error \
-            --proto '=https' --tlsv1.2 \
+            --proto '=https' --proto-redir '=https' --tlsv1.2 \
             --connect-timeout 15 --max-time 300 \
             --output "$safe_out" -- "$url"
         rc=$?
@@ -9856,7 +9868,9 @@ compare_semver() {
 verify_remote_checksum() {
     local script_file="$1"
     local expected="${TRUSTED_UPDATE_SHA256:-}"
-    local checksum_file actual actual_lower expected_lower
+    local checksum_file="" actual="" actual_lower="" expected_lower=""
+    local checksum_downloaded=0 used_short_sha=0
+    local clean_short="" fallback_sha_url=""
 
     if [ -n "$expected" ]; then
         [[ "$expected" =~ ^[A-Fa-f0-9]{64}$ ]] || return 1
@@ -9864,16 +9878,37 @@ verify_remote_checksum() {
         checksum_file=$(mktemp) || return 1
         register_temp_path "$checksum_file" || { rm -f -- "$checksum_file"; return 1; }
         # 配置了 GITHUB_SHA256_URL 时严格失败关闭，下载或解析失败必须返回 1 而非 2
-        if ! download_file "$GITHUB_SHA256_URL" "$checksum_file" || [ ! -s "$checksum_file" ]; then
+        if download_file "$GITHUB_SHA256_URL" "$checksum_file" && [ -s "$checksum_file" ]; then
+            checksum_downloaded=1
+        elif [ "${REMOTE_SCRIPT_USED_SHORT_DOMAIN:-0}" = "1" ] && \
+            [ "${SEEDER_GITHUB_SHA256_URL_CUSTOM:-0}" = "0" ] && \
+            [ -n "${SHORT_DOMAIN_URL:-}" ]; then
+            clean_short="$SHORT_DOMAIN_URL"
+            while [ -n "$clean_short" ] && [[ "$clean_short" == */ ]]; do
+                clean_short="${clean_short%/}"
+            done
+            if [ -n "$clean_short" ]; then
+                fallback_sha_url="${clean_short}/seeder_improved.sh.sha256"
+                if download_file "$fallback_sha_url" "$checksum_file" && [ -s "$checksum_file" ]; then
+                    checksum_downloaded=1
+                    used_short_sha=1
+                fi
+            fi
+        fi
+        if [ "$checksum_downloaded" != "1" ]; then
             remove_temp_path "$checksum_file"
             return 1
         fi
 
-        local target_name line trimmed tok rest fname
+        local target_name="" line="" trimmed="" tok="" rest="" fname=""
         local first_hash="" matched_hash="" hash_count=0
         local bsd_re='^SHA256[[:space:]]*\(([^)]+)\)[[:space:]]*=[[:space:]]*([A-Fa-f0-9]{64})[[:space:]]*$'
-        target_name="${GITHUB_RAW_URL%%\?*}"
-        target_name="${target_name##*/}"
+        if [ "$used_short_sha" = "1" ]; then
+            target_name="seeder_improved.sh"
+        else
+            target_name="${GITHUB_RAW_URL%%\?*}"
+            target_name="${target_name##*/}"
+        fi
 
         while IFS= read -r line || [ -n "$line" ]; do
             line="${line%$'\r'}"
@@ -9936,10 +9971,12 @@ download_remote_script_with_fallback() {
     local dest_file="$1"
     local fallback_url="" safe_dest=""
 
+    REMOTE_SCRIPT_USED_SHORT_DOMAIN="0"
     [ -n "$dest_file" ] || return 1
     safe_dest=$(safe_path "$dest_file")
 
     if download_file "$GITHUB_RAW_URL" "$dest_file" && [ -s "$safe_dest" ]; then
+        REMOTE_SCRIPT_USED_SHORT_DOMAIN="0"
         return 0
     fi
     rm -f -- "$safe_dest"
@@ -9953,6 +9990,7 @@ download_remote_script_with_fallback() {
             fallback_url="${clean_short}/seeder_improved.sh"
             color_echo "33" "⚠️ 主更新源下载失败，尝试回退至短域名镜像: $fallback_url"
             if download_file "$fallback_url" "$dest_file" && [ -s "$safe_dest" ]; then
+                REMOTE_SCRIPT_USED_SHORT_DOMAIN="1"
                 return 0
             fi
             rm -f -- "$safe_dest"
@@ -10045,7 +10083,7 @@ check_update() {
 
     if [ -z "$remote_version" ]; then
         color_echo "31" "错误: 无法从远程脚本中提取版本号"
-        echo "请手动访问 $GITHUB_REPO_URL 检查更新"
+        echo "请手动访问 ${GITHUB_REPO_URL%/}/releases/latest 检查更新"
         remove_temp_path "$temp_file"
         show_separator
         pause_and_continue
@@ -10139,17 +10177,22 @@ check_update() {
                         ;;
                     2)
                         echo "请访问以下地址手动下载最新版本:"
-                        echo "$GITHUB_REPO_URL"
+                        echo "${GITHUB_REPO_URL%/}/releases/latest"
+                        echo "直链下载: $GITHUB_RAW_URL"
+                        if [ -n "$GITHUB_SHA256_URL" ]; then
+                            echo "校验文件: $GITHUB_SHA256_URL"
+                        fi
                         echo ""
-                        echo "下载后请替换当前脚本文件"
+                        echo "下载并校验后请替换当前脚本文件"
                         show_separator
                         pause_and_continue
                         ;;
                     3)
-                        echo "请访问以下地址查看更新日志:"
-                        echo "$GITHUB_REPO_URL"
+                        echo "请访问以下地址查看发布说明与更新日志:"
+                        echo "${GITHUB_REPO_URL%/}/releases"
+                        echo "${GITHUB_REPO_URL%/}/blob/main/CHANGELOG.md"
                         echo ""
-                        echo "或查看GitHub项目的提交历史"
+                        echo "或查看GitHub项目的提交历史: $GITHUB_REPO_URL"
                         show_separator
                         pause_and_continue
                         ;;
@@ -11869,7 +11912,7 @@ show_help() {
     echo "  --generate-torrent              生成种子文件（可与其他动作标志组合按流水线依次执行）"
     echo "  --upload-thumbs                 上传thumbs文件夹"
     echo "  --upload-torrent                上传种子文件"
-    echo "  --update                        检查 GitHub 最新版本并在线更新"
+    echo "  --update                        检查 GitHub Releases 最新版本并在线更新（默认自动校验 SHA-256）"
     echo ""
     echo "全局命令安装与卸载选项:"
     echo "  --install / install             注册全局命令（默认 ~/.local/bin/seeder，复制模式）"
@@ -11884,6 +11927,12 @@ show_help() {
     echo "信息选项:"
     echo "  -v, --version                   显示版本、启动模式与路径信息"
     echo "  -h, --help                      显示此帮助信息"
+    echo ""
+    echo "更新与校验环境变量 (可选):"
+    echo "  SEEDER_GITHUB_RAW_URL           自定义更新脚本 HTTPS 地址（未同时设 SEEDER_GITHUB_SHA256_URL 时将清空默认校验地址）"
+    echo "  SEEDER_GITHUB_SHA256_URL        自定义远程 .sha256 地址（默认自动指向 GitHub Releases；设为空串 \"\" 可禁用远程拉取）"
+    echo "  SEEDER_TRUSTED_UPDATE_SHA256    固定可信 SHA-256（64 位十六进制），设置后优先直接比对"
+    echo "  SEEDER_SHORT_DOMAIN_URL         短域名回退镜像前缀（默认 https://si.j8.pics；设为空串 \"\" 可禁用回退）"
     echo ""
     echo "示例:"
     echo "  $cmd_display --install"
