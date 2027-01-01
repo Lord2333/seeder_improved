@@ -1,8 +1,8 @@
-# Seeder Improved 使用手册 (v1.0.6)
+# Seeder Improved 使用手册 (v1.0.7)
 
 [← 返回项目主页 (README.md)](README.md) · [短域名引导站部署指南 (web/DEPLOY.md)](web/DEPLOY.md)
 
-本手册为 **Seeder Improved v1.0.6** 的完整工程使用参考，涵盖短域名 `si.j8.pics` 一键临时启动、全局命令安装注册、各发行版依赖配置、交互式工作流、PotPlayer 风格静态缩略图与内置矢量 Logo、GIF / WebP 动图制作、3 层防自包含制种、分卷上传、安全自更新与回退，以及与 `seeder_improved.sh` 源码 100% 同步的全量 CLI 参数、配置键与环境变量参考。
+本手册为 **Seeder Improved v1.0.7** 的完整工程使用参考，涵盖短域名 `si.j8.pics` 一键临时启动与装完无缝切换本地、智能全局命令安装注册、跨 6 大平台一键安装依赖、方案 B 双列三区全直达交互看板（`0-14`）、制种与作图极简实时进度条、PotPlayer 风格静态缩略图与内置矢量 Logo、GIF / WebP 动图制作、3 层防自包含制种、分卷上传、安全自更新与回退，以及与 `seeder_improved.sh` 源码 100% 同步的全量 CLI 参数、配置键与环境变量参考。
 
 ## 文档目录
 
@@ -30,7 +30,7 @@
 # 1) 即开即用（方案 A：仅在临时沙盒运行，退出后自动清理，不向系统写盘）
 bash <(curl -sL si.j8.pics)
 
-# 2) 一键拉取并注册全局 seeder 命令（用户级 ~/.local/bin/seeder，免 sudo）
+# 2) 一键拉取并注册全局 seeder 命令（普通用户默认 ~/.local/bin/seeder 免 sudo；root 自动选用 /usr/local/bin/seeder）
 bash <(curl -sL si.j8.pics) --install
 
 # 3) 完整透传参数（含空格路径亦可安全保真）
@@ -38,13 +38,13 @@ bash <(curl -sL si.j8.pics) -d "/path/to/my videos" --generate-thumbnails --thum
 ```
 
 - **同域分流与专用端点**：
-  - `GET https://si.j8.pics/`：根据 `User-Agent` / `Accept` 自动分流——浏览器返回精简中文引导页（不计入启动数），终端 CLI 工具（`curl`/`wget`/`httpie`/`aria2`/`powershell`/`busybox` 等）或携带 `?sh=1` / `?raw=1` 时返回约 35 行 Bash 3.2+ 轻量引导脚本并异步计入 D1 启动次数；`HEAD /` 不计次。
+  - `GET https://si.j8.pics/`：根据 `User-Agent` / `Accept` 自动分流——浏览器返回精简中文引导页（不计入启动数），终端 CLI 工具（`curl`/`wget`/`httpie`/`aria2`/`powershell`/`busybox` 等）或携带 `?sh=1` / `?raw=1` 时返回约 55 行 Bash 3.2+ 轻量引导脚本并异步计入 D1 启动次数；`HEAD /` 不计次。
   - `GET https://si.j8.pics/sh`：强制返回轻量引导脚本（适合非标准 UA 或脚本调试，计入启动数）。
   - `GET https://si.j8.pics/seeder_improved.sh`：Cloudflare 边缘缓存（TTL 300s，`X-Seeder-Upstream: github`）代理上游 GitHub Raw 主脚本（不计入启动数）；引导脚本默认优先拉取该镜像，失败或 `bash -n` 校验未通过时自动回退直连 GitHub Raw。
   - `GET https://si.j8.pics/api/stats`：只读统计接口（30s 缓存，返回 `{"launches": <number|null>}`），D1 异常或未绑定时平滑降级且绝不阻断脚本启动。
-- **方案 A 零落盘与退出清理**：引导脚本在独立临时目录 `${TMPDIR:-/tmp}/seeder_run.XXXXXX` 中下载并校验主脚本，注册 `EXIT`/`HUP`/`INT`/`TERM` 清理陷阱且不使用 `exec`，执行时自动注入 `SEEDER_EPHEMERAL_LAUNCH=1` 与 `SEEDER_LAUNCH_ORIGIN="https://si.j8.pics"`；会话退出后自动删除临时目录，**不擅自向 `~/.local/bin`、`~/.config` 或 `$HOME` 写入任何持久文件**。
+- **方案 A 零落盘与退出清理**：引导脚本在独立临时目录 `${TMPDIR:-/tmp}/seeder_run.XXXXXX` 中下载并校验主脚本，注册 `EXIT`/`HUP`/`INT`/`TERM` 清理陷阱且不使用 `exec`，并在全部 3 个主脚本启动分支同行注入 `SEEDER_EPHEMERAL_LAUNCH=1`、`SEEDER_LAUNCH_ORIGIN="https://si.j8.pics"` 与 `SEEDER_EPHEMERAL_TMPDIR="$tmp_dir"`；正常会话退出时由陷阱自动删除临时目录，**不擅自向 `~/.local/bin`、`~/.config` 或 `$HOME` 写入任何持久文件**。
 - **管道方式兼容（`curl -sL si.j8.pics | bash`）**：引导脚本整体包裹在 `{ ... }` 中防止流式半截执行；若用户采用管道启动（标准输入非 TTY 且未传参数），仅当 `/dev/tty` 可真实打开时自动重绑 `</dev/tty` 以维持交互菜单正常操作，在无头自动化环境中安全跳过避免 `ENXIO` 或卡死。
-- **临时启动下的软链安装保护**：在 `在线临时启动` 模式下执行主菜单 `[5]` 或 `--install` 时，支持默认复制模式（`copy`）安装到用户级或系统级目录（安装后提示退出当前会话即可直接输入 `seeder` 启动）；**严格禁止 `symlink` 软链模式**，防止指向退出即毁的 `/tmp/seeder_run.*` 导致悬空断链；系统级无写权限时输出的手动 `sudo` 命令自动指向短域名来源而非临时路径。
+- **临时启动安装保护与装完无缝 `exec` 切换本地**：在 `在线临时启动` 模式下进入主菜单 `[12]` 时，**直接隐藏不可用的软链选项**（CLI 传 `--install-mode symlink` 亦严格拦截，防止指向退出即毁的 `/tmp/seeder_run.*` 导致断链），仅提供独立复制安装；安装完成后交互询问是否立即切换运行本地 `seeder`（若本机已安装亦提供 `[5] 立即切换运行本地已安装的 seeder`），确认后通过 `SEEDER_CLEANUP_EPHEMERAL_DIR` 安全交接原 `SEEDER_EPHEMERAL_TMPDIR` 供新进程启动初期校验回收、清理临时环境变量并直接 `exec` 切换至本地命令（顶部立即切换为 `[命令模式: seeder]`，退出外层进程同样返回 `0`）；系统级无写权限时输出的手动 `sudo` 命令自动指向短域名来源而非临时路径。
 - 如需在自有域名自部署同款 Cloudflare Workers + D1 引导站，请参阅 **[web/DEPLOY.md](web/DEPLOY.md)**。
 
 ### 2. 手动下载脚本与完整性校验（备选）
@@ -73,10 +73,10 @@ shasum -a 256 seeder_improved.sh
 `--install` / `--uninstall` 会跳过配置缓存并在依赖检测前执行退出，即使全新环境尚未安装 `ffmpeg` / `mktorrent` 也可先完成命令注册或卸载。
 
 ```bash
-# 1) 通过短域名一键用户级安装（免 sudo，默认复制模式到 ~/.local/bin/seeder）
+# 1) 通过短域名一键安装（普通用户默认用户级 ~/.local/bin/seeder 免 sudo；root 自动选系统级 /usr/local/bin/seeder）
 bash <(curl -sL si.j8.pics) --install
 
-# 2) 本地脚本用户级默认安装（或使用简写首参 install）
+# 2) 本地脚本默认安装（或使用简写首参 install）
 ./seeder_improved.sh --install
 ./seeder_improved.sh install
 
@@ -95,11 +95,13 @@ seeder --uninstall
 seeder --uninstall --purge-data
 ```
 
-### 4. 安装模式、安全保护与 `PATH` 配置
+### 4. 安装模式、安全保护、`root` 智能默认与 `PATH` 配置
 
-- **复制模式（`copy`，默认）vs 软链模式（`symlink`）**：终端用户推荐使用默认 `copy` 模式（原子写入 `0755` 独立可执行副本，移动或删除原下载文件不影响 `seeder` 运行，且用户级副本可直接执行 `seeder --update` 自更新）；仓库开发者在本地脚本直启时可选 `symlink` 模式（若删除源脚本会产生悬空软链；在 `SEEDER_EPHEMERAL_LAUNCH=1` 在线临时启动模式下严格禁止 `symlink`）。
-- **第三方同名防覆写保护**：安装或卸载前会严格校验目标文件的本脚本归属指纹（`#!/bin/bash` + `SCRIPT_APP_ID="seeder_improved"`，兼容旧版 v1.0.4）；若目标路径已存在非本脚本的第三方 `seeder` 文件或软链，脚本将严格拒绝覆盖或删除并返回退出码 `1`。
-- **`PATH` 检测与精准指引**：若安装目录（如 `~/.local/bin`）不在当前 `$PATH` 中，安装完成后会依据 `$SHELL`（`bash` → `~/.bashrc`、`zsh` → `~/.zshrc`、`fish` → `fish_add_path`、其他 → `~/.profile`）打印精确配置命令，**绝不静默修改**用户的 Shell 配置文件。
+- **`root` 智能默认系统级安装**：当以 `root` 身份运行时，交互菜单 `[12]` 默认将 `[1]` 推荐为系统级复制安装 `/usr/local/bin/seeder`（无需 `sudo` 且天然位于默认 `$PATH`，避免写入往往不在 `root` `$PATH` 内的 `/root/.local/bin`）；CLI 执行 `--install` 且未显式指定 `--user` / `--system` / `--install-scope` / `--install-dir` 也未设置 `XDG_BIN_HOME` 时，同样自动选用系统级 `/usr/local/bin/seeder`（显式参数或 `XDG_BIN_HOME` 始终优先）。
+- **复制模式（`copy`，默认）vs 软链模式（`symlink`）**：终端用户推荐使用默认 `copy` 模式（原子写入 `0755` 独立可执行副本，移动或删除原下载文件不影响 `seeder` 运行，且用户级副本可直接执行 `seeder --update` 自更新）；仓库开发者在本地脚本直启时可选 `symlink` 模式（若删除源脚本会产生悬空软链；在 `SEEDER_EPHEMERAL_LAUNCH=1` 在线临时启动模式下交互菜单已隐藏软链选项，CLI 传 `--install-mode symlink` 亦严格拒绝）。
+- **双安装状态完整展示与 `$PATH` 优先目标解析**：`detect_install_status` 独立探测用户级与系统级安装状态，两者同时存在时完整显示 `已同时检测到多处安装 -> 用户级(...) | 系统级(...)`，不互相遮蔽；定向更新或在线切换本地时（`resolve_installed_seeder_target`）优先命中当前 `$PATH` 中可执行的真实 `seeder`，其次按在 `$PATH` 内的用户级/系统级及其他真实副本顺序解析。
+- **第三方同名防覆写保护**：安装、卸载或无缝切换前均严格校验目标文件的本脚本归属指纹（`#!/bin/bash` + `SCRIPT_APP_ID="seeder_improved"`，兼容旧版 v1.0.4）；若目标路径已存在非本脚本的第三方 `seeder` 文件或软链，脚本将严格拒绝覆盖、删除或切换并返回退出码 `1`。
+- **`PATH` 检测与确认后安全幂等写 rc**：若安装目录（如非 `root` 下的 `~/.local/bin`）不在当前 `$PATH` 中，安装完成后会依据 `$SHELL`（`bash` → `~/.bashrc`、`zsh` → `~/.zshrc`、`fish` → `~/.config/fish/config.fish`、其他 → `~/.profile`）打印精确配置命令；**交互模式下**额外展示目标文件与待追加内容并询问用户（默认 `n`），仅经显式输入 `y` 确认后执行幂等追加（若文件已含该目录配置则自动跳过；严格拒绝目录或悬空/非本人属主软链）；**非交互 CLI 模式严格只读**，绝不静默修改 Shell 配置文件。
 - **三种启动模式与 XDG 解耦**：支持 **命令模式**（`命令模式: seeder`）、**脚本直启**（`脚本直启`）与 **在线临时启动**（`在线临时启动: si.j8.pics` / `在线临时启动`）。三者均自动解析真实物理脚本路径，且所有配置、缓存、字体均统一存放在 XDG 用户目录中，绝不向脚本所在目录写入任务产物或配置。
 
 ### 5. 默认 `$PWD` 规则与 v1.0.4 → v1.0.5+ 迁移兼容
@@ -124,23 +126,39 @@ seeder --uninstall --purge-data
    - `mediainfo`：获取最大视频详细媒体信息时必需
    - `curl`：文件上传、在线检查更新与按需首次下载中文字体时必需
    - `7z`：压缩及分卷上传缩略图文件夹时必需（Debian/Ubuntu 由 `p7zip-full` 提供；CentOS/RHEL/Rocky/AlmaLinux/Fedora 需同时安装 `p7zip` 与 `p7zip-plugins`）
-3. **静默增强工具（运行时静默探测，缺失不告警、优雅降级）**
+3. **静默增强工具（纳入依赖面板与 `check_dependencies` 状态检测，缺失不告警、优雅降级）**
    - `gifsicle`：GIF 体积超限时辅助执行二次无损/微损压缩优化（`-O3 --lossy=80` / `--lossy=100`）
-   - `fc-list`：`drawtext` 回退渲染及单格时间戳字体探测时自动扫描系统完整字体
+   - `fc-list`：`drawtext` 回退渲染及单格时间戳字体探测时自动扫描系统完整字体（通常由 `fontconfig` 提供）
    - `rsvg-convert` / `inkscape` / `magick` / `convert` / `cairosvg`：可选的外部 SVG 光栅化加速器（Tier 1）；未安装时，内置默认 SVG 矢量 Logo 与兼容的纯几何 SVG 自动通过内置纯 POSIX `awk` + FFmpeg `libass` 矢量直渲引擎（Tier 2）零依赖渲染，仅当用户显式传入含 `<text>`/滤镜/渐变等复杂特性的外部 `.svg` 时需要外部工具
 
-### 2. 支持的系统与安装命令
+### 2. 一键安装依赖（主菜单 `[11]`，跨 6 大平台）
 
-支持 Ubuntu / Debian、CentOS / RHEL / Rocky Linux / AlmaLinux / Fedora、Arch Linux、macOS（兼容系统默认 Bash 3.2+）及其他常见 Linux / 类 Unix 发行版。
+`v1.0.7` 新增跨平台依赖检测与一键安装菜单（主菜单按 **`[11]`** 进入），自动识别操作系统（修复 macOS `darwin` 小写识别）与 6 大包管理器：
 
-> 注：`ffprobe` 通常随 `ffmpeg` 一并安装；`gifsicle` 为可选增强工具，可按需安装。
+- **支持的 6 大平台包管理器**：`apt-get`（Debian / Ubuntu）、`dnf`（Fedora / 新版 RHEL / Rocky / Alma）、`yum`（CentOS / RHEL）、`pacman`（Arch Linux）、`apk`（Alpine Linux）、`brew`（macOS Homebrew）。
+- **两档安装与实时刷新**：
+  - `1. 只安装必要依赖 (ffmpeg, mktorrent)`
+  - `2. 安装全部依赖 (必要 + mediainfo/curl/7z + 增强 gifsicle/fc-list)`
+  - `3. 重新检测依赖状态`（自动执行 `hash -r` 刷新 Shell 命令缓存）
+- **交互启动温柔引导（绝不静默装包）**：在交互式 TTY 终端启动脚本时若检测到缺少核心依赖，仅提示询问是否立即进入 `[11]` 一键安装依赖菜单，绝不未经同意自动安装软件包。
+- **显式提权确认与平台安全红线（唯一门禁 `run_pkg_manager_cmd`）**：
+  - 执行前完整打印识别到的系统/包管理器、已安装跳过列表与全部待执行命令；
+  - 非 `root` Linux 用户必须显式输入 `y`（默认 `n`）确认后才放行 `sudo` 提权（未确认时门禁硬拦截；系统无 `sudo` 时打印去 `sudo` 的手工命令）；
+  - **macOS `brew` 严禁 `sudo`，并明确拒绝以 `root` 身份运行 `brew`**；若未安装 Homebrew，给出官方 `brew.sh` 安装指引。
+- **分阶段批装 + 逐单元/候选包回退**：按需刷新软件源索引（`apt-get update`、`apk update`、`pacman -Sy` 仅在同步目录为空时执行），依次按「必要 → 常用可选 → 静默增强」分阶段批量安装；若某阶段批装失败，自动降级为逐单元与平台候选包回退（如 Debian/Ubuntu `p7zip-full` ↔ `7zip`、RHEL/Fedora `p7zip p7zip-plugins` ↔ `7zip`、Alpine `7zip` ↔ `p7zip`），单包失败不影响其余依赖；结束后自动执行 `hash -r` 并按 `[成功安装]` / `[本就已装]` / `[安装失败]` 分类汇总（对 Fedora / RHEL 系 / Alpine 提供 RPM Fusion / EPEL / community 源指引）。
+
+### 3. 支持的系统与手动安装命令
+
+支持 Ubuntu / Debian、CentOS / RHEL / Rocky Linux / AlmaLinux / Fedora、Arch Linux、Alpine Linux、macOS（兼容系统默认 Bash 3.2+）及其他常见 Linux / 类 Unix 发行版。
+
+> 注：`ffprobe` 通常随 `ffmpeg` 一并安装；`gifsicle` 与 `fontconfig`（提供 `fc-list`）为可选增强工具，可按需安装。
 
 ```bash
 # Ubuntu / Debian
 sudo apt update
 sudo apt install ffmpeg mktorrent mediainfo p7zip-full curl
-# （可选增强）GIF 超限二次压缩优化
-sudo apt install gifsicle
+# （可选增强）GIF 超限二次压缩优化 + 字体扫描
+sudo apt install gifsicle fontconfig
 
 # CentOS / RHEL / Rocky Linux / AlmaLinux（需启用 EPEL / RPM Fusion 等软件源）
 sudo yum install ffmpeg mktorrent mediainfo p7zip p7zip-plugins curl
@@ -151,12 +169,17 @@ sudo dnf install ffmpeg mktorrent mediainfo p7zip p7zip-plugins curl
 # Arch Linux（extra 官方仓库；7zip 提供 7z 命令）
 sudo pacman -S ffmpeg mktorrent mediainfo 7zip curl
 # （可选增强）
-sudo pacman -S gifsicle
+sudo pacman -S gifsicle fontconfig
+
+# Alpine Linux（按需启用 community 仓库）
+apk add ffmpeg mktorrent mediainfo 7zip curl
+# （可选增强）
+apk add gifsicle fontconfig
 
 # macOS (Homebrew)
 brew install ffmpeg mktorrent mediainfo p7zip curl
 # （可选增强）
-brew install gifsicle
+brew install gifsicle fontconfig
 ```
 
 ---
@@ -177,33 +200,33 @@ seeder
 /path/to/seeder_improved.sh
 ```
 
-### 2. 主菜单上下文状态栏与菜单结构
+### 2. 方案 B 双列三区全直达看板（`0-14`）与顶部状态栏
 
-- **主菜单顶部上下文状态栏**：常驻显示当前启动模式（`命令模式: seeder` / `脚本直启` / `在线临时启动: si.j8.pics`）、任务目录与类型（目录 / 单文件）、种子输出路径（跟随 / 固定）、Tracker 摘要与 Logo 生效状态（默认内置矢量 Logo / 自定义覆写 / 已禁用）。若在根目录 `/` 启动会给出友好切换提示而不崩溃；在 `$HOME` 启动不执行全盘递归扫描，秒级渲染。
-- **主菜单完整层级（v1.0.6 一级提升安装/更新入口）**：
-  - `1. 基础设置（目录/种子/Logo/动图）`
-    - `1. 选择任务目录/种子输出目录`
-    - `2. 设置种子相关信息`（Tracker 地址、分片大小指数留空/`auto` 或 `14–30`、私人/公开种子类型 `y`/`yes`/`n`/`no` 回车保持原值）
-    - `3. 设置进度显示选项`（开启/关闭详细进度显示，默认开启）
-    - `4. 拼图样式与 Logo 设置`（共 3 项：`1.` 设置 Logo 路径——`LOGO_PATH` 留空恢复默认内置 SVG / `builtin` 强制内置 / `none` 永久关闭；`2.` 设置单格时间戳位置 `bottom-center`/`bottom-right`/`off`；`3.` 设置静态 4×4 拼图目标画布宽度 `960–4096` 偶数默认 `2048`）
-    - `5. 动图默认参数设置`（默认格式 `gif`/`webp`、体积上限 MB、动图拼图网格 `RxC`、每格时长 `0.5–5.0s`，支持一键恢复 OD-01 出厂默认参数）
-    - `6. 安装/卸载 seeder 全局命令`（向后兼容快捷入口，与主菜单第 5 项指向同一管理页）
-    - `7. 显示当前设置`（集中展示路径、种子输出模式、Tracker、分片、Logo 生效状态、顶部信息栏状态［紧凑半帧高 0.50×］、时间戳位置、静态详图画布宽及动图默认参数）
-    - `8. 清除配置缓存`（删除磁盘 `config.conf` 并立即将当前会话全部配置重置为出厂默认值）
-  - `2. 生成种子文件`
-  - `3. 快捷功能（缩略图/动图/上传/MediaInfo）`
-    - `1. 生成静态视频缩略图`（合并缩略图 / 4×4 详细缩略图 / 两者都生成）
-    - `2. 制作视频动图（单段精彩动图 / 4×4 动图拼图）`
-      - `1. 制作单段精彩动图`
-      - `2. 制作 4×4 动图拼图（单个视频）`
-      - `3. 批量制作目录 4×4 动图拼图`
-      - `4. 动图默认参数设置`
-    - `3. 上传文件`（上传缩略图文件夹含自动压缩/分卷及 `gif/` 确认，或上传 `.torrent` 种子文件）
-    - `4. 获取体积最大视频的 mediainfo`（目录模式自动跳过缩略图目录扫描最大体积视频，单文件模式直接输出该视频 `mediainfo`）
-  - `4. 切换任务目录 / 点选单个视频`（一级直达 `choose_dir` 路径切换与视频编号点选）
-  - `5. 安装/卸载 seeder 命令（<已安装|冲突|未安装>）`（一级直达全局命令管理页，实时展示安装状态；在线临时启动模式下自动提示并禁用选项 2/4 软链安装，引导使用复制模式）
-  - `6. 检查更新`（检查最新版本并按启动模式安全执行在线更新，支持短域名镜像回退）
-  - `7. 显示版本信息`（查看版本号、启动模式、临时启动来源、真实脚本路径、`seeder` 注册状态、XDG 目录及系统信息）
+`v1.0.7` 将交互主菜单重构为 56 列等宽 **方案 B 双列三区全直达看板**（零多余二级跳转，高频操作与系统维护全部一级直达）：
+
+- **顶部上下文状态栏（3 行高密度摘要）**：
+  - 标题栏：`Seeder Improved v1.0.7  [<启动模式>]`（`命令模式: seeder` / `脚本直启` / `在线临时启动: si.j8.pics`）
+  - `目标: <路径> [<目录|单文件>]`：超过 40 字符自动头部省略（`...`）；在根目录 `/` 启动时显示黄色警示并引导按 `[1]` 切换；在 `$HOME` 启动不做全盘递归扫描，秒级渲染。
+  - `配置: <种子跟随目录|种子固定目录> | Tracker: <已设|未设>(<PT|BT>)`：明确区分 **`PT`**（私人种子）与 **`BT`**（公开种子），并移除了冗余的进度状态字样。
+  - `环境: 依赖 [<已就绪|缺核X|缺选Y|缺核X/选Y>] | 命令 [<已安装|冲突|未安装>]`：实时反映依赖与 `seeder` 命令安装状态。
+- **双列三区全直达功能列表（`0-14`，右列编号 `.` 严格对齐第 31 列）**：
+  - **核心创作与发种**
+    - `1. 切换目录 / 选视频`（直达 `choose_dir` 路径切换、历史目录与单视频编号点选）
+    - `2. 生成种子文件`（PT/BT 配置、3 层防自包含与 2 行实时进度条）
+    - `3. 生成静态缩略图`（合并缩略图 / 4×4 详细缩略图 / 两者都生成 / `0` 取消返回）
+    - `4. 制作视频动图`（单段精彩动图 / 单视频 4×4 动图拼图 / 批量 4×4 动图拼图 / 动图默认参数）
+    - `5. 获取 MediaInfo`（目录模式自动跳过缩略图目录扫描最大体积视频，单文件模式直接输出该视频）
+    - `6. 打包上传文件`（上传 `thumbs` 文件夹含自动压缩分卷及 `gif/` 确认，或上传 `.torrent` 种子文件；菜单循环返回直至选 `0`）
+  - **参数与样式配置**
+    - `7. 种子与输出参数`（集中配置 Tracker 地址、分片大小指数留空/`auto` 或 `14–30`、`PT (私人种子) / BT (公开种子)` 及制种/作图实时进度条开关）
+    - `8. 拼图与 Logo 样式`（共 3 项：`1.` Logo 路径——留空恢复默认内置 SVG / `builtin` 强制内置 / `none` 永久关闭；`2.` 单格时间戳位置 `bottom-center`/`bottom-right`/`off`；`3.` 静态 4×4 目标画布宽度 `960–4096` 偶数默认 `2048`）
+    - `9. 动图默认参数`（默认格式 `gif`/`webp`、体积上限 MB、动图拼图网格 `RxC`、每格时长 `0.5–5.0s`，支持一键恢复出厂默认）
+    - `10. 查看 / 重置配置`（二级子菜单：`1. 查看当前完整配置`、`2. 重置配置并清除磁盘缓存`、`0. 返回主菜单`）
+  - **依赖与系统维护**
+    - `11. 一键安装依赖 [就绪/缺核/缺选]`（跨 6 大平台按「必要 / 全部」一键安装或重新检测）
+    - `12. 安装/卸载命令 [已装/冲突/未装]`（`root` 智能默认系统级、非 `root` 确认写 rc、在线临时启动隐藏软链并支持装完无缝 `exec` 切换本地）
+    - `13. 检查脚本更新`（支持短域名镜像回退与临时启动定向更新本机已安装 `seeder`）
+    - `14. 版本与系统信息`（查看版本号、启动模式、临时启动来源、真实脚本路径、`seeder` 注册状态、XDG 目录及系统信息）
   - `0. 退出`
 
 ### 3. 目录切换（`choose_dir`）快捷指令与视频点选器
@@ -217,6 +240,19 @@ seeder
 | `h` | 从最近 5 条历史任务目录中编号选择 |
 | `v` | 调用当前目录视频编号点选器锁定单个视频文件（自动跳过 `$THUMBS_DIR`；超过 30 个视频自动支持关键字过滤与分页） |
 | `t` | 单独设置固定种子输出目录，或输入 `auto` 切回跟随任务目录 |
+
+### 4. 制种与作图极简实时进度条与失败明细查看
+
+`v1.0.7` 为全部耗时任务统一接入极简实时进度 UI（覆盖制种、合并缩略图、静态 4×4 详图、模式 3 双生成、单段动图与单视频/批量动图拼图；默认开启，可通过主菜单 `[7]` 或 CLI `--progress` / `--no-progress` 开关）：
+
+- **TTY 原地 2 行实时刷新（零刷屏）**：
+  - 第 1 行显示 `<当前文件路径> 正在制种` 或 `<当前文件路径> 正在作图`（按终端实际列宽自动头部省略防折行）；
+  - 第 2 行显示总进度条，如 `[############------------]  50% (3/6)`；制种阶段自动隔离 `mktorrent` 原始刷屏输出并实时解析分片百分比；
+  - 全程原地回退覆盖刷新，不在终端堆积历史进度行。
+- **结束汇总与单键查看失败文件**：
+  - 任务结束后自动清除进度条，输出统一汇总：`完成：成功 X 个  失败 Y 个`（成功时同时附带产物路径提示）；
+  - 若有失败任务，交互 TTY 下黄色提示 **`完成：成功 X 个  失败 Y 个  按 d 查看失败文件`** 并等待单键按键——按 **`d` / `D`** 展开逐条失败文件路径与原因明细，按**任意其他键**直接返回；
+  - **非 TTY / 管道 / `-y` 自动化环境**：严格不输出任何 ANSI 控制序列、不阻塞等待按键，并将失败文件明细直接写入 `stderr`，方便脚本与 CI 采集日志。
 
 ---
 
@@ -365,8 +401,8 @@ seeder
 
 - **更新源自动回退规则**：默认优先通过 HTTPS 从 `GITHUB_RAW_URL`（GitHub Raw）下载远程脚本；**仅当用户未显式设置 `SEEDER_GITHUB_RAW_URL` 且 `SEEDER_SHORT_DOMAIN_URL` 非空（默认 `https://si.j8.pics`）时**，主源下载失败才自动回退尝试 `${SEEDER_SHORT_DOMAIN_URL%/}/seeder_improved.sh`。显式指定 `SEEDER_GITHUB_RAW_URL` 或设置 `SEEDER_SHORT_DOMAIN_URL=""` 会严格禁用回退。
 - **在线临时启动模式下的更新协同**：
-  - 若本机尚未安装真实的 `seeder` 命令（第三方同名 `foreign` 程序会被严格忽略，绝不覆写）：清晰提示当前已通过短域名运行最新版本，**绝不覆写 `/tmp` 临时副本**，引导返回主菜单按 `[5]` 安装或启动时附加 `--install`；
-  - 若本机已安装真实 `seeder` 命令（优先用户级 `~/.local/bin/seeder`，其次系统级 `/usr/local/bin/seeder`）：提取该已安装目标的版本号与远程版本进行反对称 SemVer 比较，允许定向备份并原子更新本机已安装命令，完成后不重启至 `/tmp` 临时路径。
+  - 若本机尚未安装真实的 `seeder` 命令（第三方同名 `foreign` 程序会被严格忽略，绝不覆写）：清晰提示当前已通过短域名运行最新版本，**绝不覆写 `/tmp` 临时副本**，引导返回主菜单按 `[12]` 安装或启动时附加 `--install`；
+  - 若本机已安装真实 `seeder` 命令（优先命中 `$PATH` 中可执行的真实 `seeder`，其次依次匹配在 `$PATH` 内的用户级/系统级及其他真实副本）：提取该已安装目标的版本号与远程版本进行反对称 SemVer 比较，允许定向备份并原子更新本机已安装命令，完成后不重启至 `/tmp` 临时路径。
 - **写权限前置校验（`NEW-005`）**：只读目标（如系统级 `/usr/local/bin/seeder` 在普通用户下）或只读所在目录会在创建任何 `.backup.*` 文件之前立即拦截并提示手工执行 `sudo` 更新命令，绝不静默调用 `sudo`，也不残留冗余备份文件。
 - **校验与原子替换**：下载后强制执行 `bash -n` 语法校验，解析符号链接真实目标并原子替换；本地安装/脚本直启模式下完成后可保留原启动方式重启。
 - **可选强制 SHA-256 完整性校验**：配置 `SEEDER_TRUSTED_UPDATE_SHA256`（本地 64 位十六进制哈希）或 `SEEDER_GITHUB_SHA256_URL`（远程 `.sha256` HTTPS 地址）后严格失败关闭——下载或校验失败立即中止更新，且 **`-y` / `--yes` 无法绕过校验失败**。
@@ -385,7 +421,7 @@ seeder
 
 ### 2. 全量 CLI 参数参考表
 
-> 与 `seeder_improved.sh`（v1.0.6）`parse_arguments` 全部 55 个长选项、9 个短选项、2 个子命令及位置参数 100% 一致。
+> 与 `seeder_improved.sh`（v1.0.7）`parse_arguments` 全部 55 个长选项、9 个短选项、2 个子命令及位置参数 100% 一致。
 
 #### 目录与路径选项
 
@@ -403,10 +439,10 @@ seeder
 |------|------|------|
 | `-a, --announce URL` | 设置 Tracker Announce 地址 | `-a http://tracker.example.com/announce` |
 | `-l, --piece-length, --piece-size SIZE\|auto` | 设置分片大小指数（`14–30` 十进制整数，不含前导零；标准 `mktorrent 1.1` 支持 `15–28`，扩展分支支持 `14–30`）或 `auto` 恢复自动优化（默认 `18–26`，目标约 20,000 片） | `-l 20` 或 `-l auto` |
-| `-p, --private` | 设置为私人种子（默认） | `-p` |
-| `-P, --public` | 设置为公开种子 | `-P` |
-| `--progress` | 开启进度显示（默认） | `--progress` |
-| `--no-progress` | 关闭进度显示 | `--no-progress` |
+| `-p, --private` | 设置为 PT 私人种子（默认） | `-p` |
+| `-P, --public` | 设置为 BT 公开种子 | `-P` |
+| `--progress` | 开启制种与作图实时进度条（默认） | `--progress` |
+| `--no-progress` | 关闭实时进度条 | `--no-progress` |
 | `--include-thumbs` | 制种时包含缩略图目录（非交互指定） | `--include-thumbs` |
 | `--exclude-thumbs` | 制种时排除缩略图目录（非交互指定） | `--exclude-thumbs` |
 | `--thumb-mode MODE` | 非交互指定静态缩略图模式：`combined`、`detailed`、`both`（也支持 `all` 或 `1`/`2`/`3`） | `--thumb-mode detailed` |
@@ -460,9 +496,9 @@ seeder
 
 | 参数 | 说明 | 示例 |
 |------|------|------|
-| `--install`（或首参 `install`） | 注册全局 `seeder` 命令（跳过缓存、早于依赖检测执行） | `seeder --install` |
+| `--install`（或首参 `install`） | 注册全局 `seeder` 命令（跳过缓存、早于依赖检测执行；普通用户默认 `~/.local/bin/seeder`，`root` 未显式指定作用域/目录/`XDG_BIN_HOME` 时自动选用 `/usr/local/bin/seeder`） | `seeder --install` |
 | `--uninstall`（或首参 `uninstall`） | 卸载全局 `seeder` 命令（跳过缓存、早于依赖检测执行） | `seeder --uninstall` |
-| `--install-scope user\|system` | 设置安装/卸载作用域（默认 `user`） | `--install-scope system` |
+| `--install-scope user\|system` | 设置安装/卸载作用域（默认 `user`；`root` 未显式指定时 `--install` 自动选用 `system`） | `--install-scope system` |
 | `--user` | `--install-scope user` 简写 | `--user` |
 | `--system` | `--install-scope system` 简写 | `--system` |
 | `--install-mode copy\|symlink` | 设置安装方式：`copy` 复制（默认）或 `symlink` 软链（在线临时启动模式下禁止 `symlink`） | `--install-mode symlink` |
@@ -550,8 +586,8 @@ SEEDER_TRUSTED_UPDATE_SHA256="<64位十六进制SHA256>" seeder --update
 | 8 | `TORRENT_DIR` | `""` | 仅在 `TORRENT_DIR_MODE=fixed` 时生效的固定种子目录 |
 | 9 | `TRACKER_URL` | `""` | Tracker Announce URL |
 | 10 | `PIECE_SIZE` | `""`（自动） | 分片大小指数（`14–30` 或留空自动优化） |
-| 11 | `IS_PRIVATE` | `1` | 是否私人种子（`1`=私人，`0`=公开） |
-| 12 | `SHOW_PROGRESS` | `1` | 是否显示详细进度（`1`=开启，`0`=关闭） |
+| 11 | `IS_PRIVATE` | `1` | 种子类型（`1`=PT 私人种子，`0`=BT 公开种子） |
+| 12 | `SHOW_PROGRESS` | `1` | 是否显示制种与作图实时进度条（`1`=开启，`0`=关闭） |
 | 13 | `INCLUDE_THUMBS` | `n` | 制种是否包含缩略图目录（`y`/`n`） |
 | 14 | `LOGO_PATH` | `""` | 自定义 Logo 路径（`""`=默认启用内置矢量 SVG，若用户自放 `logo.png` 则优先；`builtin:svg`=强制内置 SVG；`none`=永久关闭） |
 | 15 | `TIMESTAMP_POS` | `bottom-center` | 拼图单格时间戳位置（`bottom-center` / `bottom-right` / `off`） |
@@ -561,7 +597,7 @@ SEEDER_TRUSTED_UPDATE_SHA256="<64位十六进制SHA256>" seeder --update
 | 19 | `GIF_GRID_SPEC` | `4x4` | 动图拼图默认网格行列（`1<=R,C<=6` 且 `2<=R*C<=25`） |
 | 20 | `GIF_CLIP_SEC` | `2.0` | 动图拼图默认每格片段时长（`0.5–5.0` 秒） |
 
-### 3. 全部 16 项环境变量（`SEEDER_*` 与 `XDG_*`）
+### 3. 全部 17 项环境变量（`SEEDER_*` 与 `XDG_*`）
 
 | # | 环境变量 | 默认值 / 行为 | 说明 |
 |---|----------|---------------|------|
@@ -570,19 +606,22 @@ SEEDER_TRUSTED_UPDATE_SHA256="<64位十六进制SHA256>" seeder --update
 | 3 | `SEEDER_GITHUB_SHA256_URL` | 未设置 | 指定远程 `.sha256` 校验文件 HTTPS 地址；配置后严格失败关闭（下载或校验失败即拒绝更新） |
 | 4 | `SEEDER_TRUSTED_UPDATE_SHA256` | 未设置 | 直接指定本地受信任的目标脚本 64 位十六进制 SHA-256 校验值 |
 | 5 | `SEEDER_SHORT_DOMAIN_URL` | `https://si.j8.pics` | 短域名镜像根地址；未自定义 `SEEDER_GITHUB_RAW_URL` 且主源下载失败时自动回退至 `${SEEDER_SHORT_DOMAIN_URL%/}/seeder_improved.sh`；**显式设为空串 `""` 可禁用回退** |
-| 6 | `SEEDER_EPHEMERAL_LAUNCH` | `0` | 设为 `1` 时启用在线临时启动模式（由短域名引导脚本自动注入）：显示临时启动徽标、禁止 `symlink` 安装、更新时仅定向更新本机已安装 `seeder` 且不覆盖 `/tmp` 副本 |
+| 6 | `SEEDER_EPHEMERAL_LAUNCH` | `0` | 设为 `1` 时启用在线临时启动模式（由短域名引导脚本自动注入）：显示临时启动徽标、隐藏/禁止 `symlink` 安装、装完支持无缝 `exec` 切换本地、更新时仅定向更新本机已安装 `seeder` 且不覆盖 `/tmp` 副本 |
 | 7 | `SEEDER_LAUNCH_ORIGIN` | 未设置 | 仅在 `SEEDER_EPHEMERAL_LAUNCH=1` 时生效，标识临时启动来源地址（如 `https://si.j8.pics`），用于主菜单徽标、版本信息及提权命令提示 |
-| 8 | `SEEDER_UPLOAD_URL` | `https://pb.o1o.zip` | 自定义临时文件上传服务地址（必须为 `https://`） |
-| 9 | `SEEDER_ALLOW_PUBLIC_UPLOAD` | `0` | 设为 `1` 时允许非交互模式上传 `.torrent` 至公开暂存服务（等效 `--allow-public-upload`） |
-| 10 | `SEEDER_LOGO_PATH` | 未设置 | 指定拼图右侧 Logo 路径（优先级高于 `config.conf`，低于 `--logo` / `--no-logo`；支持 `builtin` / `none`） |
-| 11 | `SEEDER_FONT_PATH` | 未设置 | 高级用户显式指定完整 CJK+ASCII 字体文件（用于 Header 渲染与 `drawtext` 回退） |
-| 12 | `SEEDER_DISABLE_ASS` | `0` | 设为 `1` 时强制跳过 Header **文字**的 `libass` 滤镜并走 Level 2 `drawtext` 回退引擎（不影响内置 SVG 在有 `libass` 时的矢量直渲） |
-| 13 | `SEEDER_DISABLE_ASS_SVG` | `0` | 设为 `1` 时强制跳过内置/纯几何 SVG 的 `libass` Tier 2 矢量渲染，便于测试无 `libass` 环境下的 Tier 3 优雅降级 |
-| 14 | `XDG_BIN_HOME` | `${HOME}/.local/bin` | 自定义用户级 `--install` 默认命令安装目录 |
-| 15 | `XDG_CONFIG_HOME` | `${HOME}/.config` | 自定义用户配置根目录（脚本仅只读探测可选自定义覆写 `$XDG_CONFIG_HOME/seeder_improved/logo.png`，绝不自动写入 Logo 文件） |
-| 16 | `XDG_CACHE_HOME` | `${HOME}/.cache` | 自定义缓存根目录（配置文件与持久字体分别位于 `$XDG_CACHE_HOME/seeder_improved/config.conf` 与 `fonts/`） |
+| 8 | `SEEDER_EPHEMERAL_TMPDIR` | 未设置 | 由短域名引导脚本（`web/src/bootstrap.js`）在全部 3 个启动分支自动透传的临时沙盒目录路径（`${TMPDIR:-/tmp}/seeder_run.XXXXXX`）；在临时启动下安装 `seeder` 并确认无缝 `exec` 切换本地时，交接给新进程经安全校验后立即回收，避免临时目录滞留至会话结束 |
+| 9 | `SEEDER_UPLOAD_URL` | `https://pb.o1o.zip` | 自定义临时文件上传服务地址（必须为 `https://`） |
+| 10 | `SEEDER_ALLOW_PUBLIC_UPLOAD` | `0` | 设为 `1` 时允许非交互模式上传 `.torrent` 至公开暂存服务（等效 `--allow-public-upload`） |
+| 11 | `SEEDER_LOGO_PATH` | 未设置 | 指定拼图右侧 Logo 路径（优先级高于 `config.conf`，低于 `--logo` / `--no-logo`；支持 `builtin` / `none`） |
+| 12 | `SEEDER_FONT_PATH` | 未设置 | 高级用户显式指定完整 CJK+ASCII 字体文件（用于 Header 渲染与 `drawtext` 回退） |
+| 13 | `SEEDER_DISABLE_ASS` | `0` | 设为 `1` 时强制跳过 Header **文字**的 `libass` 滤镜并走 Level 2 `drawtext` 回退引擎（不影响内置 SVG 在有 `libass` 时的矢量直渲） |
+| 14 | `SEEDER_DISABLE_ASS_SVG` | `0` | 设为 `1` 时强制跳过内置/纯几何 SVG 的 `libass` Tier 2 矢量渲染，便于测试无 `libass` 环境下的 Tier 3 优雅降级 |
+| 15 | `XDG_BIN_HOME` | `${HOME}/.local/bin` | 自定义用户级 `--install` 默认命令安装目录（显式设置时优先于 `root` 智能默认系统级规则） |
+| 16 | `XDG_CONFIG_HOME` | `${HOME}/.config` | 自定义用户配置根目录（脚本仅只读探测可选自定义覆写 `$XDG_CONFIG_HOME/seeder_improved/logo.png`，绝不自动写入 Logo 文件） |
+| 17 | `XDG_CACHE_HOME` | `${HOME}/.cache` | 自定义缓存根目录（配置文件与持久字体分别位于 `$XDG_CACHE_HOME/seeder_improved/config.conf` 与 `fonts/`） |
 
-> 附注：短域名 `si.j8.pics` 返回的轻量引导脚本（`web/src/bootstrap.js`）另支持 `SEEDER_BOOTSTRAP_PRIMARY_URL` 与 `SEEDER_BOOTSTRAP_FALLBACK_URL`，可供本地测试或自托管场景覆盖主/备主脚本下载地址。
+> 附注：
+> - 内部交接与测试辅助变量：`SEEDER_CLEANUP_EPHEMERAL_DIR` 为在线临时启动 `exec` 切换本地时的内部一次性清理交接变量（新进程启动后立即安全校验清理并 `unset`）；`SEEDER_PACMAN_SYNC_DIR` 默认 `/var/lib/pacman/sync`，仅用于判断 Arch `pacman` 是否需先同步索引及测试注入。
+> - 短域名 `si.j8.pics` 返回的轻量引导脚本（`web/src/bootstrap.js`）另支持 `SEEDER_BOOTSTRAP_PRIMARY_URL` 与 `SEEDER_BOOTSTRAP_FALLBACK_URL`，可供本地测试或自托管场景覆盖主/备主脚本下载地址。
 
 ---
 
@@ -641,14 +680,14 @@ SEEDER_TRUSTED_UPDATE_SHA256="<64位十六进制SHA256>" seeder --update
 
 1. **Tracker 地址必填**：必须设置有效的 Tracker Announce URL 才能生成可用种子。
 2. **私有种子 Passkey 防护**：私有 `.torrent` 含有个人 Passkey，避免在不可信网络传播；非交互上传必须显式传入 `--allow-public-upload` 或 `SEEDER_ALLOW_PUBLIC_UPLOAD=1`，仅 `-y` 会被拒绝。
-3. **零静默提权**：系统级安装（`--system`）或只读系统副本更新（`sudo seeder --update`）绝不静默调用 `sudo`，无写权限时仅打印待审阅的手工命令。
+3. **零静默提权**：系统级安装（`--system`）、只读系统副本更新（`sudo seeder --update`）绝不静默调用 `sudo`；主菜单 `[11]` 一键安装依赖通过唯一门禁 `run_pkg_manager_cmd` 强制预览全部命令并经用户显式输入 `y` 确认（默认 `n`）方可提权，且 macOS `brew` 严禁 `sudo` 并拒绝以 `root` 运行。
 4. **缓存与沙盒安全**：缓存目录强制 `0700`、缓存文件强制 `0600`，拒绝软链及非当前用户属主/组可写路径；所有临时沙盒与内置矢量 Logo 渲染中间文件退出时自动清理，绝不落盘用户系统目录。
 5. **网络传输与磁盘空间**：上传、在线自更新及首次下载字体缓存均强制 HTTPS TLS 1.2+ 且设有超时，临时分享文件仅保存 10 分钟；请确保临时目录具备足够空间存放静态/动态拼图及 `7z` 分卷包。
 
 ### 2. 常见问题（FAQ）
 
 1. **安装后输入 `seeder` 提示 `command not found`？**
-   检查 `~/.local/bin` 是否已加入 `$PATH`，按 `--install` 输出的对应 Shell（`bash` / `zsh` / `fish` / `.profile`）配置命令添加并重载终端即可。
+   非 `root` 用户若 `~/.local/bin` 不在 `$PATH`，在交互菜单 `[12]` 安装完成后可确认自动幂等写入对应 Shell 配置文件（`~/.bashrc` / `~/.zshrc` / `~/.config/fish/config.fish` / `~/.profile`），退出后执行 `source` 或重开终端即可生效；`root` 用户默认推荐直接安装至系统级 `/usr/local/bin/seeder`，开箱即可命中 `$PATH`。
 2. **升级到 v1.0.5 后旧脚本不带 `-d` 找不到上次目录？**
    v1.0.5 统一默认以 `$PWD` 为任务根目录；旧自动化脚本只需补充 `--use-cached-dir` 即可恢复读取上次缓存目录（`LAST_SRC_DIR`，兼容旧键 `SRC_DIR`）。
 3. **目标目录正好叫 `install` 或 `uninstall` 怎么办？**
@@ -660,11 +699,11 @@ SEEDER_TRUSTED_UPDATE_SHA256="<64位十六进制SHA256>" seeder --update
 6. **外部自定义 `.svg` Logo 未显示并出现黄色告警？**
    内置纯几何矢量渲染引擎（Tier 2）支持纯几何 `<rect>` / `<path>` SVG；若自定义 `.svg` 包含 `<text>`、滤镜或渐变等复杂特性，请安装任意 Tier 1 光栅化工具（如 `rsvg-convert`）或先导出为 32-bit RGBA 透明背景 PNG。
 7. **依赖工具未安装或 RHEL 系无法打包上传？**
-   脚本启动会按「核心必需 / 常用可选」分层提示安装命令；CentOS / RHEL / Rocky / AlmaLinux / Fedora 使用 `7z` 打包上传请务必同时安装 `p7zip` 与 `p7zip-plugins`。
+   可在主菜单按 **`[11]` 一键安装依赖**（支持 `apt-get`/`dnf`/`yum`/`pacman`/`apk`/`brew` 按「必要/全部」安装，RHEL/Fedora 自动按 `p7zip p7zip-plugins` → `7zip` 回退）；若手动安装，CentOS / RHEL / Rocky / AlmaLinux / Fedora 请务必同时安装 `p7zip` 与 `p7zip-plugins`。
 8. **上传失败如何排查？**
    检查网络连接、是否已安装 `curl` 与 `7z`、传入 `--upload-exclude-gif` 后是否仍有静态图可供打包，以及上传 `.torrent` 时是否已手动确认隐私提示或传入 `--allow-public-upload`。
 9. **为什么通过 `bash <(curl -sL si.j8.pics)` 启动时无法使用 `symlink` 软链安装？**
-   短域名临时启动会在 `/tmp/seeder_run.*` 创建临时副本并在退出时自动销毁，若创建软链会导致退出后立刻悬空失效；请使用默认的 `copy` 复制模式（主菜单按 `[5]` → `[1]`，或执行 `bash <(curl -sL si.j8.pics) --install`）。
+   短域名临时启动会在 `/tmp/seeder_run.*` 创建临时副本并在退出时自动销毁，若创建软链会导致退出后立刻悬空失效；菜单 `[12]` 在临时启动下已直接隐藏软链选项，请使用默认复制模式安装，装完后可直接选择无缝 `exec` 切换运行本地 `seeder`（或执行 `bash <(curl -sL si.j8.pics) --install`）。
 10. **如何关闭在线更新的短域名镜像自动回退？**
     在执行 `--update` 时传入 `SEEDER_SHORT_DOMAIN_URL=""`（如 `SEEDER_SHORT_DOMAIN_URL="" seeder --update`），或显式指定 `SEEDER_GITHUB_RAW_URL`，脚本即仅使用指定主源而不会回退。
 

@@ -8,6 +8,44 @@
 
 ---
 
+## [1.0.7] - 2027-01-01
+
+### 新增
+
+- **方案 B 双列三区全直达交互看板（`0-14`）**（详见 [USAGE.md · 交互式使用](USAGE.md#交互式使用)）
+  - 重构 `main_menu()` 为 56 列等宽双列三区直达看板（`核心创作与发种` / `参数与样式配置` / `依赖与系统维护`，右列编号 `.` 严格对齐第 31 列），将目录切换、制种、静态缩略图、动图、MediaInfo、打包上传、各类参数、一键安装依赖、命令安装、更新与版本信息全部一级直达。
+  - 新增 56 列统一分隔线 `show_separator` / `show_thin_separator`、超 40 字符路径头部省略 `truncate_path_head`、6 列定宽动态状态徽标（`[就绪]`/`[缺核]`/`[缺选]`、`[已装]`/`[冲突]`/`[未装]`）及 `[10] 查看 / 重置配置` 二级子菜单（`config_view_or_reset_menu`）。
+- **跨 6 大平台一键安装依赖（主菜单 `[11]`）**（详见 [USAGE.md · 依赖说明](USAGE.md#依赖说明)）
+  - 新增 `detect_os_info()`、`detect_pkg_manager()`、`manage_dependencies_menu()`、`install_dependencies_by_tier()` 与分阶段批装 + 逐单元/候选包回退引擎，全面覆盖 `apt-get`（Debian/Ubuntu）、`dnf`/`yum`（Fedora/RHEL/Rocky/Alma/CentOS）、`pacman`（Arch）、`apk`（Alpine）与 `brew`（macOS）。
+  - 提供「只安装必要依赖（`ffmpeg`/`mktorrent`）」「安装全部依赖（必要 + `mediainfo`/`curl`/`7z` + `gifsicle`/`fc-list`）」「重新检测依赖状态」三项操作；装完自动执行 `hash -r` 刷新并分类汇总结果。
+  - 引入唯一提权封装门禁 `run_pkg_manager_cmd()`：执行前完整预览待执行命令，非 `root` Linux 必须经用户显式输入 `y`（默认 `n`）确认（`DEP_INSTALL_USER_CONFIRMED=1`）方可调用 `sudo`；macOS `brew` 严禁 `sudo` 且拒绝以 `root` 身份运行；交互 TTY 启动缺核心依赖时仅温和询问是否进入 `[11]` 菜单，绝不静默装包。
+- **制种与作图极简 2 行原地实时进度 UI 与失败明细查看**（详见 [USAGE.md · 交互式使用](USAGE.md#交互式使用)）
+  - 新增 `progress_ui_init()`、`progress_ui_render()`、`progress_ui_clear()`、`progress_ui_record_failure()`、`progress_ui_summary()` 与 `parse_mktorrent_progress_pct()`，全面接入制种（隔离 `mktorrent` 原始刷屏输出并实时解析分片百分比）、静态合并缩略图、静态 4×4 详图、模式 3 双生成、单段动图与单视频/批量动图拼图。
+  - 交互 TTY 原地 2 行刷新（第 1 行 `<路径> 正在制种/作图` + 第 2 行总进度条）不堆积历史；结束自动清行展示 `完成：成功 X 个  失败 Y 个`，有失败时提示 **`按 d 查看失败文件`**（按 `d`/`D` 展开失败文件路径与原因明细，按其他键直接返回）；非 TTY / `-y` 环境严格零 ANSI 转义、不阻塞等待按键并将失败明细输出至 `stderr`。
+- **在线临时启动装完无缝 `exec` 切换本地与安全临时目录交接回收**
+  - `web/src/bootstrap.js` 在全部 3 个主脚本启动分支同行透传 `SEEDER_EPHEMERAL_TMPDIR="$tmp_dir"`（保留 `EXIT`/`HUP`/`INT`/`TERM` 清理陷阱与零 `exec`），并更新 `web/test/worker.test.mjs` 单元测试覆盖。
+  - 主脚本新增 `is_safe_ephemeral_run_dir()`、`cleanup_ephemeral_handoff_dir()` 与 `switch_to_installed_seeder()`：在线临时启动在 `[12]` 安装完 `seeder` 后可一键无缝 `exec` 切换至本地已安装命令（立即变为 `[命令模式: seeder]`），并通过内部交接变量 `SEEDER_CLEANUP_EPHEMERAL_DIR` 在新进程启动初期经严格安全校验后立即回收 `/tmp/seeder_run.*` 沙盒。
+
+### 变更与改进
+
+- **智能全局命令安装与 `PATH` 体验升级**：
+  - `root` 账号在交互菜单 `[12]` 默认将 `[1]` 推荐为系统级安装 `/usr/local/bin/seeder`；CLI `--install` 新增 `INSTALL_SCOPE_EXPLICIT` 判定，在未显式指定作用域/目录且未设 `XDG_BIN_HOME` 时 `root` 自动选用系统级。
+  - 在线临时启动模式下菜单 `[12]` 直接隐藏不可用的软链选项（仅展示独立复制安装与卸载，本机已安装时另展示 `[5] 立即切换运行本地已安装的 seeder`）。
+  - 新增 `resolve_shell_rc_file()` 与 `offer_add_dir_to_shell_rc()`：非 `root` 交互安装且目标目录不在 `$PATH` 时，展示待追加行并经用户显式确认（默认 `n`）后幂等安全写入对应 Shell 配置文件（拒写目录或异常软链；CLI 模式严格只读）。
+  - 升级 `detect_install_status()` 独立展示用户级与系统级双安装状态不互相遮蔽；升级 `resolve_installed_seeder_target()` 优先命中当前 `$PATH` 中可执行的真实 `seeder`。
+- **顶部状态栏与参数表述清理**：
+  - 主菜单顶部状态栏配置行统一为 `配置: <种子跟随目录|种子固定目录> | Tracker: <已设|未设>(<PT|BT>)`，移除冗余的 `进度: 开`；`set_torrent_info()`（主菜单 `[7]`）整合 `PT (私人种子) / BT (公开种子)` 与实时进度条开关，`show_current_settings()` 同步展示 `PT/BT` 标识。
+  - `check_dependencies()` 补齐静默增强 `gifsicle` 与 `fc-list` 的三层只读计数检测（`CORE_MISSING_COUNT` / `OPT_MISSING_COUNT` / `ENH_MISSING_COUNT`）。
+- **引导页、预览图与文档全面同步**：
+  - 基于真实 `v1.0.7` 方案 B 双列三区主菜单重绘高清暗色终端截图 `web/public/assets/preview.png`（`1080×760`），并同步更新 `web/public/index.html`、`README.md`、`USAGE.md`（同步全部 17 项环境变量含 `SEEDER_EPHEMERAL_TMPDIR`）与本变更日志。
+
+### 修复
+
+- **修复 macOS 平台探测大小写问题**：`detect_os()` / `detect_os_info()` 将 macOS 统一规范为小写 `darwin`，修复 `detect_pkg_manager()` 下 Homebrew 识别链路。
+- **修复交互子菜单返回体验与历史编号/废弃文案残留**：修复 `upload_files()` 选择后无法循环返回的问题（改为 `while true` 循环直至输入 `0`）；`generate_thumbnails()` 新增 `0. 取消并返回主菜单`；清理 `[8]` 拼图设置残留废弃文字；同步根目录 `/` 切换提示为 `[1]` 与 `check_update()` 临时启动安装提示为 `[12]`。
+
+---
+
 ## [1.0.6] - 2026-12-28
 
 ### 新增
